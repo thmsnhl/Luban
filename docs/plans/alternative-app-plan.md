@@ -396,3 +396,19 @@ Wish (owner): a shape editor like Shaper Studio's, to combine SVG shapes or cut 
 - Is a rounded-rectangle/slot primitive enough for cut-outs, or do you want free drawing with the pen too?
 
 Order: after the laser mode, or before it. The owner decides; the CNC view is in good shape to build the editor on.
+
+
+## 21. Laser mode, first slice (built in the spike, not tried on a Mac or a machine)
+
+A switch CNC | Laser in the top bar. The laser panel has two modes:
+- **Linie**: burns along every line of the drawing, with the form builder's edits applied. Power, speed, passes (with a focus step per pass, as Luban's multi-pass does).
+- **Bild**: engraves a PNG or JPEG (30 MB, 12000 px limits): black and white with a threshold, or dithered greyscale; dark or light burns; line interval 0.05 to 1 mm; width and centre position. The canvas shows the burn bitmap placed on the document.
+
+Same form behaviour as CNC: bad fields turn red with a "Zurücksetzen" link, the button is disabled while the form is invalid, fields that do not apply are hidden.
+
+**G-code** (Datei > G-Code speichern, `.nc`): Marlin flavour for the A350 with the 10 W laser, built by the byte-checked G-code stage. The work origin is the middle of the document, so the laser has to be set there on the machine. The header carries "NOT VERIFIED ON A MACHINE". Safeguards:
+- a job larger than the 320 x 350 mm work area is refused with the reason;
+- changing any laser field withdraws the saved plan, so the file can never differ from the shown preview;
+- the first line of the panel is a warning: scrap material, low power, supervised, eye protection.
+
+Still open for laser: filled shapes (hatching inside closed paths), halftone dot raster, power per colour or layer, camera placement (the A350 camera), run-boundary framing, and above all one supervised test burn on the real machine to check the origin, the `M2000` set-up lines copied from the reference output, and the power scale. Source for the "unconfirmed" lines: see the comment in `laser_vector_toolpath`.

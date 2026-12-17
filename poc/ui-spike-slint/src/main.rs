@@ -5,12 +5,13 @@ use luban_toolpath_poc::design::{Design, History, Op, Shape};
 use luban_toolpath_poc::{raw_subpaths, svg_size_mm, LaserVectorSettings};
 use serde_json::Value;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType, Rgb565Pixel};
-use slint::{ComponentHandle, ModelRc, PhysicalSize, Rgba8Pixel, SharedPixelBuffer, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, PhysicalSize, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
 
 mod drag;
+mod laser;
 use drag::{angle_deg, apply as apply_tf, centre, cursor_for, handle_px, hit_handle, rotate_for, scale_for, snap_move, union_bbox, BBox, Handle, Tf, Xf, HANDLES};
 
 slint::include_modules!();
@@ -309,8 +310,10 @@ fn show_edit(app: &App, ed: &Editor, msg: &str) {
 
 /// Everything the canvas shows: the design, the tool path (cuts, holding tabs, rapid moves) and the tool footprint.
 #[derive(Debug)]
-struct Scene { design: Rc<Vec<Ring>>, cuts: Vec<Seg>, tabs: Vec<Seg>, rapids: Vec<Seg>, tool_d: f64, size: Pt, mode: i32 }
-impl Scene { fn empty(size: Pt) -> Self { Scene { design: Rc::new(vec![]), cuts: vec![], tabs: vec![], rapids: vec![], tool_d: 3.175, size, mode: 3 } } }
+struct Scene { design: Rc<Vec<Ring>>, cuts: Vec<Seg>, tabs: Vec<Seg>, rapids: Vec<Seg>, tool_d: f64, size: Pt, mode: i32,
+    /// Laser preview: burns are drawn in the laser colour, an image shows as its burn bitmap placed on the canvas (mm rectangle).
+    laser: bool, bitmap: Option<(Rc<tiny_skia::Pixmap>, BBox)> }
+impl Scene { fn empty(size: Pt) -> Self { Scene { design: Rc::new(vec![]), cuts: vec![], tabs: vec![], rapids: vec![], tool_d: 3.175, size, mode: 3, laser: false, bitmap: None } } }
 
 /// Split the toolpath into cutting moves, tab stretches and rapid moves (all XY). Every depth pass repeats the same XY
 /// moves, so only the deepest pass is shown; inside it, a stretch where the tool rides above the pass depth is a
@@ -357,12 +360,82 @@ fn compute(doc: &Doc, f: &Form) -> Result<(Scene, f64), String> {
     if cuts.is_empty() && tabs.is_empty() {
         return Err(match f.mode { 2 => "Werkzeug ist größer als die Form: innen nicht fräsbar".into(), 3 => "Werkzeug ist größer als die Form: keine Tasche".into(), _ => "Kein Werkzeugweg erzeugt".into() });
     }
-    Ok((Scene { design: doc.design.clone(), cuts, tabs, rapids, tool_d: p.tool, size: doc.size, mode: f.mode }, tp["estimatedTime"].as_f64().unwrap_or(0.0)))
+    Ok((Scene { design: doc.design.clone(), cuts, tabs, rapids, tool_d: p.tool, size: doc.size, mode: f.mode, laser: false, bitmap: None }, tp["estimatedTime"].as_f64().unwrap_or(0.0)))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Laser mode
+
+type LLast = RefCell<[String; 9]>;
+
+fn read_lform(app: &App) -> laser::LForm {
+    laser::LForm { mode: app.get_l_mode(), img_mode: app.get_l_img_mode(), invert: app.get_l_invert(),
+        v: [app.get_l_power(), app.get_l_speed(), app.get_l_passes(), app.get_l_focus(), app.get_l_interval(), app.get_l_threshold(), app.get_l_width(), app.get_l_x(), app.get_l_y()].map(|s| s.to_string()) }
+}
+fn set_lfield(app: &App, i: usize, v: String) {
+    match i { 0 => app.set_l_power(v.into()), 1 => app.set_l_speed(v.into()), 2 => app.set_l_passes(v.into()), 3 => app.set_l_focus(v.into()), 4 => app.set_l_interval(v.into()),
+              5 => app.set_l_threshold(v.into()), 6 => app.set_l_width(v.into()), 7 => app.set_l_x(v.into()), _ => app.set_l_y(v.into()) }
+}
+fn first_lerror(e: &laser::Errs) -> Option<String> { (0..9).find_map(|i| e[i].as_ref().map(|m| format!("{}: {m}", laser::NAMES[i]))) }
+
+/// The laser form's twin of [`refresh`]: mark bad fields, enable or disable the button, remember last valid values.
+fn refresh_laser(app: &App, last: &LLast) {
+    let f = read_lform(app);
+    let many = f.v[2].trim().parse::<usize>().map_or(false, |n| n > 1 && n <= 20);
+    let vis = laser::visible(f.mode, f.img_mode, many);
+    let e = match laser::validate(&f) { Ok(_) => Default::default(), Err(e) => e };
+    { let mut l = last.borrow_mut(); for i in 0..9 { if vis[i] && e[i].is_none() { l[i] = f.v[i].clone(); } } }
+    app.set_l_many(many);
+    app.set_l_bad(ModelRc::new(VecModel::from((0..9).map(|i| e[i].is_some()).collect::<Vec<_>>())));
+    let first = first_lerror(&e);
+    app.set_error(first.clone().unwrap_or_default().into());
+    app.set_valid(first.is_none());
+}
+fn reset_lfield(app: &App, last: &LLast, i: usize) { let v = last.borrow()[i].clone(); set_lfield(app, i, v); }
+
+/// The burn bitmap as a small picture for the canvas: blocks of the grid are averaged so a 25-million-cell bitmap stays light.
+fn preview_pixmap(b: &laser::Bitmap) -> tiny_skia::Pixmap {
+    let step = (b.nx.max(b.ny) as f64 / 1600.0).ceil().max(1.0) as usize;
+    let (w, h) = (b.nx.div_ceil(step), b.ny.div_ceil(step));
+    let mut pm = tiny_skia::Pixmap::new(w as u32, h as u32).unwrap();
+    for by in 0..h { for bx in 0..w {
+        let (mut n, mut tot) = (0usize, 0usize);
+        for y in by * step..((by + 1) * step).min(b.ny) { for x in bx * step..((bx + 1) * step).min(b.nx) { tot += 1; if b.burn[y * b.nx + x] { n += 1; } } }
+        let a = (n as f64 / tot.max(1) as f64 * 235.0).round() as u8;
+        let c = |v: u8| ((v as u32 * a as u32 + 127) / 255) as u8; // premultiplied
+        pm.pixels_mut()[by * w + bx] = tiny_skia::PremultipliedColorU8::from_rgba(c(0x9a), c(0x34), c(0x12), a).unwrap();
+    } }
+    pm
+}
+
+fn load_image(path: &std::path::Path) -> Result<(String, image::DynamicImage), String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("Datei nicht lesbar: {e}"))?;
+    if meta.len() > 30 * 1024 * 1024 { return Err("Bild ist größer als 30 MB".into()); }
+    let mut r = image::ImageReader::open(path).map_err(|e| format!("Datei nicht lesbar: {e}"))?.with_guessed_format().map_err(|e| format!("Datei nicht lesbar: {e}"))?;
+    let mut lim = image::Limits::default(); lim.max_image_width = Some(12_000); lim.max_image_height = Some(12_000); lim.max_alloc = Some(1 << 29);
+    r.limits(lim);
+    let img = r.decode().map_err(|_| "Keine gültige Bilddatei (PNG oder JPEG)".to_string())?;
+    Ok((path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), img))
+}
+
+/// Plan the laser job for the form and build what the canvas shows.
+fn compute_laser(doc: &Doc, img: Option<&(String, image::DynamicImage)>, f: &laser::LForm) -> Result<(Scene, laser::LaserPlan, laser::LParams), String> {
+    let p = laser::validate(f).map_err(|e| first_lerror(&e).unwrap_or_default())?;
+    let plan = if f.mode == 1 {
+        let (_, im) = img.ok_or("Erst ein Bild öffnen (Datei › Bild öffnen …)")?;
+        laser::plan_image(im, &p, f.img_mode, f.invert)?
+    } else { laser::plan_vector(&doc.svg, doc.size, &p)? };
+    let mut s = Scene::empty(doc.size);
+    s.laser = true; s.mode = 10; s.tool_d = 0.0; s.cuts = plan.cuts.clone(); s.rapids = plan.rapids.clone();
+    if f.mode == 0 { s.design = doc.design.clone(); }
+    if let Some(b) = &plan.bitmap { s.bitmap = Some((Rc::new(preview_pixmap(b)), b.rect)); }
+    Ok((s, plan, p))
 }
 
 fn show(app: &App, scene: &Scene, est: f64) {
     app.set_estimate(format!("{:.0} s", est).into());
     app.set_segments(format!("{}", scene.cuts.len() + scene.tabs.len()).into());
+    app.set_seg_unit("Segmente".into());
 }
 
 /// Pixels per mm at zoom 1: the document plus a 10 mm margin fits the canvas.
@@ -444,6 +517,19 @@ fn draw(scene: &Scene, sel: &[(bool, Vec<Vec<Pt>>)], ov: &Overlay, w: u32, h: u3
         }
         if let Some(path) = pb.finish() { pm.stroke_path(&path, &gp, &Stroke { width: 1.0 * px, ..Default::default() }, Transform::identity(), None); }
     }
+    // an engraved image: its burn bitmap, placed and scaled on the canvas
+    if let Some((bm, r)) = &scene.bitmap {
+        let (tl, br) = (to((r.0, r.3)), to((r.2, r.1)));
+        let (sx, sy) = ((br.0 - tl.0) / bm.width() as f32, (br.1 - tl.1) / bm.height() as f32);
+        let mut frame = PathBuilder::new(); frame.move_to(tl.0, tl.1); frame.line_to(br.0, tl.1); frame.line_to(br.0, br.1); frame.line_to(tl.0, br.1); frame.close();
+        let mut white = Paint::default(); white.set_color_rgba8(0xff, 0xff, 0xff, 255);
+        let mut edge = Paint::default(); edge.set_color_rgba8(0xc8, 0xc8, 0xc8, 255); edge.anti_alias = true;
+        if let Some(f) = frame.finish() {
+            pm.fill_path(&f, &white, FillRule::Winding, Transform::identity(), None);
+            pm.draw_pixmap(0, 0, bm.as_ref().as_ref(), &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() }, Transform::from_row(sx, 0.0, 0.0, sy, tl.0, tl.1), None);
+            pm.stroke_path(&f, &edge, &Stroke { width: 1.0 * px, ..Default::default() }, Transform::identity(), None);
+        }
+    }
     let seg_path = |segs: &[Seg]| { let mut pb = PathBuilder::new(); for (a, b) in segs { let (p, q) = (to(*a), to(*b)); pb.move_to(p.0, p.1); pb.line_to(q.0, q.1); } pb.finish() };
     // rapid moves: thin dashed grey
     if rapids {
@@ -456,9 +542,9 @@ fn draw(scene: &Scene, sel: &[(bool, Vec<Vec<Pt>>)], ov: &Overlay, w: u32, h: u3
     // the tool path: first the footprint of the tool (one translucent band as wide as the tool), then the centre line
     let all = scene.cuts.len() + scene.tabs.len();
     let width = if all > 20_000 { 1.0 } else { 1.5 * px };
-    let mut blue = Paint::default(); blue.set_color_rgba8(0x1f, 0x62, 0xe0, 255); blue.anti_alias = true;
+    let mut blue = Paint::default(); if scene.laser { blue.set_color_rgba8(0xc2, 0x41, 0x0c, 255); } else { blue.set_color_rgba8(0x1f, 0x62, 0xe0, 255); } blue.anti_alias = true;
     if let Some(path) = seg_path(&scene.cuts) {
-        if all <= SWATH_MAX {
+        if all <= SWATH_MAX && scene.tool_d > 0.0 {
             let mut swath = Paint::default(); swath.set_color_rgba8(0x1f, 0x62, 0xe0, 46); swath.anti_alias = true;
             pm.stroke_path(&path, &swath, &Stroke { width: (scene.tool_d * base) as f32, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() }, Transform::identity(), None);
         }
@@ -528,8 +614,20 @@ fn main() {
     show_edit(&app, &ed, &msg);
     let sel0 = selection_rings(&doc, &ed.sel);
     let ov0 = Overlay { handles: sel_bbox(&doc.shapes, &ed.sel), guides: vec![] };
+    // laser: --machine=1 [--image=PATH] [--lmode=0|1] [--gcode=PATH]
+    if arg_value("--machine=").as_deref() == Some("1") { app.set_machine(1); }
+    let image_arg = arg_value("--image=").map(|p| load_image(std::path::Path::new(&p)).unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(2) }));
+    if let Some((n, _)) = &image_arg { app.set_img_name(n.clone().into()); app.set_l_mode(1); }
+    if let Some(m) = arg_value("--lmode=").and_then(|v| v.parse::<i32>().ok()) { app.set_l_mode(m); }
+    if let Some(m) = arg_value("--limgmode=").and_then(|v| v.parse::<i32>().ok()) { app.set_l_img_mode(m); }
     let t = Instant::now();
-    let (scene, est) = compute(&doc, &read_form(&app)).unwrap();
+    let (scene, est) = if app.get_machine() == 1 {
+        let (s, pl, p) = compute_laser(&doc, image_arg.as_ref(), &read_lform(&app)).unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(2) });
+        if let Some(m) = laser::too_big(&pl) { app.set_l_note(m.clone().into()); eprintln!("{m}"); if arg_value("--gcode=").is_some() { std::process::exit(3); } }
+        if let Some(path) = arg_value("--gcode=") { std::fs::write(&path, laser::gcode(&pl, &p, "Generated by Werkbank")).unwrap(); println!("G-Code: {path}"); }
+        if s.bitmap.is_some() { app.set_seg_unit("Zeilen".into()); }
+        (s, pl.seconds)
+    } else { compute(&doc, &read_form(&app)).unwrap() };
     let toolpath_ms = t.elapsed().as_secs_f64() * 1000.0;
     show(&app, &scene, est);
 
@@ -544,7 +642,7 @@ fn main() {
     if !headless { return interactive(app, doc, scene, None); }
     if std::env::args().any(|a| a == "--simulate") { return interactive(app, doc, scene, Some(window)); }
     if std::env::args().any(|a| a == "--bad") { app.set_tool("abc".into()); }
-    refresh(&app, &Last::new(Default::default()));
+    if app.get_machine() == 1 { refresh_laser(&app, &LLast::new(Default::default())); } else { refresh(&app, &Last::new(Default::default())); }
     // render the whole window
     let mut frame = vec![Rgb565Pixel::default(); 0]; let _ = &mut frame;
     let t = Instant::now();
@@ -567,6 +665,14 @@ fn main() {
 /// The native save dialog (macOS and Windows; the dialog asks before overwriting).
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn save_dialog(name: &str) -> Option<std::path::PathBuf> { rfd::FileDialog::new().add_filter("SVG", &["svg"]).set_file_name(name).save_file() }
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn save_gcode_dialog(name: &str) -> Option<std::path::PathBuf> { rfd::FileDialog::new().add_filter("G-Code", &["nc", "gcode"]).set_file_name(name).save_file() }
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn pick_image() -> Option<std::path::PathBuf> { rfd::FileDialog::new().add_filter("Bild", &["png", "jpg", "jpeg"]).pick_file() }
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn save_gcode_dialog(_name: &str) -> Option<std::path::PathBuf> { eprintln!("Kein Speichern-Dialog auf diesem System: --gcode=PFAD benutzen"); None }
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn pick_image() -> Option<std::path::PathBuf> { eprintln!("Kein Öffnen-Dialog auf diesem System: --image=PFAD benutzen"); None }
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn save_dialog(_name: &str) -> Option<std::path::PathBuf> { eprintln!("Kein Speichern-Dialog auf diesem System: --save=PFAD benutzen"); None }
 
@@ -585,6 +691,9 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
     let doc = Rc::new(RefCell::new(doc));
     let ed = Rc::new(RefCell::new(Editor::new()));
     let guides: Rc<RefCell<Vec<(bool, f64)>>> = Rc::new(RefCell::new(vec![]));
+    let img: Rc<RefCell<Option<(String, image::DynamicImage)>>> = Rc::new(RefCell::new(None));
+    let plan: Rc<RefCell<Option<(laser::LaserPlan, laser::LParams)>>> = Rc::new(RefCell::new(None));
+    let llast: Rc<LLast> = Rc::new(RefCell::new(Default::default()));
     let drag = Rc::new(RefCell::new(Drag::Idle));
     let weak = app.as_weak();
     let redraw = {
@@ -622,20 +731,38 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
 
     let last: Rc<Last> = Rc::new(RefCell::new(Default::default()));
     { let f = read_form(&app); *last.borrow_mut() = f.v; }
-    { let (w, last) = (weak.clone(), last.clone()); app.on_fields_changed(move || { if let Some(a) = w.upgrade() { refresh(&a, &last); } }); }
+    { let f = read_lform(&app); *llast.borrow_mut() = f.v; }
+    // a changed laser field makes the shown preview (and the G-code that would be saved from it) stale: compute again first
+    { let (w, last, llast, plan) = (weak.clone(), last.clone(), llast.clone(), plan.clone());
+      app.on_fields_changed(move || { if let Some(a) = w.upgrade() {
+          if a.get_machine() == 1 {
+              refresh_laser(&a, &llast);
+              if plan.borrow_mut().take().is_some() { a.set_gcode_ready(false); a.set_l_note("Werte geändert: erst „Vorschau berechnen“, dann speichern.".into()); }
+          } else { refresh(&a, &last); } } }); }
+    { let (w, llast) = (weak.clone(), llast.clone()); app.on_laser_reset(move |i| { if let Some(a) = w.upgrade() { reset_lfield(&a, &llast, i as usize); } }); }
     { let (w, last) = (weak.clone(), last.clone()); app.on_reset_field(move |i| { if let Some(a) = w.upgrade() { reset_field(&a, &last, i as usize); } }); }
 
     // compute from the current form and show the result; on failure keep the design but drop the tool path
     let generate = {
-        let (scene, doc, redraw, weak) = (scene.clone(), doc.clone(), redraw.clone(), weak.clone());
+        let (scene, doc, redraw, weak, img, plan) = (scene.clone(), doc.clone(), redraw.clone(), weak.clone(), img.clone(), plan.clone());
         Rc::new(move || {
             let Some(app) = weak.upgrade() else { return };
             if !app.get_valid() { return; }
-            match compute(&doc.borrow(), &read_form(&app)) {
-                Ok((new, est)) => { app.set_error("".into()); show(&app, &new, est); *scene.borrow_mut() = new; }
+            let result = if app.get_machine() == 1 {
+                compute_laser(&doc.borrow(), img.borrow().as_ref(), &read_lform(&app)).map(|(s, pl, p)| { let est = pl.seconds; let rows = pl.rows; *plan.borrow_mut() = Some((pl, p)); (s, est, Some(rows)) })
+            } else { *plan.borrow_mut() = None; compute(&doc.borrow(), &read_form(&app)).map(|(s, e)| (s, e, None)) };
+            app.set_gcode_ready(plan.borrow().is_some());
+            match result {
+                Ok((new, est, rows)) => {
+                    app.set_error("".into()); show(&app, &new, est);
+                    if let Some((pl, _)) = plan.borrow().as_ref() { match laser::too_big(pl) { Some(m) => { app.set_l_note(m.into()); app.set_gcode_ready(false); } None => app.set_l_note("".into()) } }
+                    if let Some(r) = rows { if new.bitmap.is_some() { app.set_segments(format!("{r}").into()); app.set_seg_unit("Zeilen".into()); } else { app.set_seg_unit("Linien".into()); } }
+                    *scene.borrow_mut() = new;
+                }
                 Err(e) => {
+                    *plan.borrow_mut() = None; app.set_gcode_ready(false);
                     app.set_estimate("–".into()); app.set_segments("0".into()); app.set_error(e.into());
-                    let d = doc.borrow(); let mut s = Scene::empty(d.size); s.design = d.design.clone(); *scene.borrow_mut() = s;
+                    let d = doc.borrow(); let mut s = Scene::empty(d.size); if !(app.get_machine() == 1 && app.get_l_mode() == 1) { s.design = d.design.clone(); } *scene.borrow_mut() = s;
                 }
             }
             redraw();
@@ -790,6 +917,29 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
               Ok(t) => { if transform_selected(&mut doc.borrow_mut(), &mut ed.borrow_mut(), t) { show_edit(&app, &ed.borrow(), "Geändert"); after(); } else { show_edit(&app, &ed.borrow(), "Erst eine Form anklicken"); } }
               Err(m) => show_edit(&app, &ed.borrow(), &m) }
       }); }
+    { let (generate, w, last, llast) = (generate.clone(), weak.clone(), last.clone(), llast.clone());
+      app.on_machine_changed(move || { if let Some(a) = w.upgrade() { if a.get_machine() == 1 { refresh_laser(&a, &llast); } else { refresh(&a, &last); } generate(); } }); }
+    { let (img, generate, w, llast) = (img.clone(), generate.clone(), weak.clone(), llast.clone());
+      app.on_open_image(move || {
+          let Some(a) = w.upgrade() else { return };
+          let Some(path) = pick_image() else { return };
+          match load_image(&path) {
+              Ok(im) => { a.set_img_name(im.0.clone().into()); *img.borrow_mut() = Some(im); a.set_l_mode(1); refresh_laser(&a, &llast); generate(); }
+              Err(e) => a.set_error(e.into()),
+          }
+      }); }
+    { let (plan, doc, w) = (plan.clone(), doc.clone(), weak.clone());
+      app.on_save_gcode(move || {
+          let Some(a) = w.upgrade() else { return };
+          let guard = plan.borrow();
+          let Some((pl, p)) = guard.as_ref() else { a.set_l_note("Erst die Vorschau berechnen".into()); return };
+          if let Some(m) = laser::too_big(pl) { a.set_l_note(m.into()); return; }
+          let stem = std::path::Path::new(&doc.borrow().name).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "laser".into());
+          let Some(path) = save_gcode_dialog(&format!("{stem}.nc")) else { return };
+          let path = if path.extension().is_none() { path.with_extension("nc") } else { path };
+          let text = laser::gcode(pl, p, "Generated by Werkbank");
+          a.set_l_note(match std::fs::write(&path, text) { Ok(()) => format!("Gespeichert: {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), Err(e) => format!("Speichern fehlgeschlagen: {e}") }.into());
+      }); }
     // Datei > Öffnen: load an SVG, fit the view and compute with the current form values
     { let (doc, view, generate, weak, ed) = (doc.clone(), view.clone(), generate.clone(), weak.clone(), ed.clone());
       app.on_menu_open(move || {
@@ -800,7 +950,7 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
               Err(e) => app.set_error(format!("{}: {e}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).into()),
           }
       }); }
-    refresh(&app, &last);
+    if app.get_machine() == 1 { refresh_laser(&app, &llast); } else { refresh(&app, &last); }
     show_edit(&app, &ed.borrow(), "");
     redraw();
     if let Some(window) = sim { return simulate(&app, &window, &view, &doc, &ed, &drag); }
@@ -888,6 +1038,19 @@ fn simulate(app: &App, window: &Rc<MinimalSoftwareWindow>, view: &Rc<RefCell<Vie
     let s1 = doc.borrow().shapes.clone();
     drag_px(at((10.0, 0.0)), 2.0, 1.0);
     check("a 2 px wobble is a click, not a move", doc.borrow().shapes.shapes.iter().zip(&s1.shapes).all(|(a, b)| a.rings == b.rings));
+    // 7. laser mode: preview, stale G-code protection
+    app.set_machine(1); app.invoke_machine_changed(); settle();
+    check("laser preview is computed on the switch", app.get_valid() && app.get_gcode_ready() && app.get_segments() != "0");
+    app.set_l_power("100".into()); app.invoke_fields_changed(); settle();
+    check("changing a laser field withdraws the G-code until the preview is recomputed", !app.get_gcode_ready());
+    app.invoke_generate(); settle();
+    check("recomputing brings it back", app.get_gcode_ready());
+    app.set_l_power("abc".into()); app.invoke_fields_changed(); settle();
+    check("a bad value disables the button and the G-code", !app.get_valid() && !app.get_gcode_ready() && app.get_l_bad().row_data(0) == Some(true));
+    app.invoke_laser_reset(0); app.invoke_fields_changed(); settle();
+    check("reset writes the last valid value back", app.get_l_power() == "100" && app.get_valid());
+    app.invoke_generate(); ed.borrow_mut().sel = vec![1]; drag_px(at((10.0, 0.0)), 30.0, 0.0);
+    check("moving a shape in laser mode recomputes the plan", app.get_gcode_ready());
     println!("{}", if ok { "alle Prüfungen bestanden" } else { "FEHLER" });
     if !ok { std::process::exit(1); }
 }

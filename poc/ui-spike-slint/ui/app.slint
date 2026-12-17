@@ -148,6 +148,42 @@ export component App inherits Window {
     in-out property <bool> snap: true;
     callback edit-op(int);                         // 0 union, 1 subtract, 2 intersect, 3 xor
     callback edit-delete();
+    in-out property <int> machine: 0;              // 0 CNC, 1 Laser
+    callback machine-changed();
+    changed machine => { root.fields-changed(); root.machine-changed(); }
+    callback open-image();
+    callback save-gcode();
+    callback laser-reset(int);
+    in property <[bool]> l-bad;
+    in property <bool> l-many: false;
+    in property <bool> gcode-ready: false;
+    in property <string> img-name: "";
+    in property <string> l-note: "";
+    in property <string> seg-unit: "Segmente";
+    in-out property <int> l-mode: 0;               // 0 Linie, 1 Bild
+    in-out property <int> l-img-mode: 0;           // 0 S/W, 1 Graustufen
+    in-out property <int> l-invert: 0;
+    in-out property <string> l-power: "60";
+    in-out property <string> l-speed: "800";
+    in-out property <string> l-passes: "1";
+    in-out property <string> l-focus: "0";
+    in-out property <string> l-interval: "0.1";
+    in-out property <string> l-threshold: "128";
+    in-out property <string> l-width: "40";
+    in-out property <string> l-x: "0";
+    in-out property <string> l-y: "0";
+    changed l-mode => { root.fields-changed(); }
+    changed l-img-mode => { root.fields-changed(); }
+    changed l-invert => { root.fields-changed(); }
+    changed l-power => { root.fields-changed(); }
+    changed l-speed => { root.fields-changed(); }
+    changed l-passes => { root.fields-changed(); }
+    changed l-focus => { root.fields-changed(); }
+    changed l-interval => { root.fields-changed(); }
+    changed l-threshold => { root.fields-changed(); }
+    changed l-width => { root.fields-changed(); }
+    changed l-x => { root.fields-changed(); }
+    changed l-y => { root.fields-changed(); }
     callback add-shape();
     callback transform(int);                       // 0 move, 1 rotate, 2 scale, 3 mirror horizontally, 4 mirror vertically
     in-out property <int> panel: 0;
@@ -204,7 +240,9 @@ export component App inherits Window {
     MenuBar {
         Menu { title: "Datei";
             MenuItem { title: "Öffnen …"; activated => { root.menu-open(); } }
+            MenuItem { title: "Bild öffnen …"; activated => { root.open-image(); } }
             MenuItem { title: "Speichern unter …"; activated => { root.menu-save(); } }
+            MenuItem { title: "G-Code speichern …"; activated => { root.save-gcode(); } }
             MenuItem { title: "Beenden"; activated => { root.menu-quit(); } }
         }
         Menu { title: "Ansicht"; MenuItem { title: "Einpassen"; activated => { root.canvas-scroll(0, 0, 0); } } }
@@ -218,7 +256,8 @@ export component App inherits Window {
             HorizontalLayout {
                 padding-left: 24px; padding-right: 24px; spacing: 16px;
                 Text { text: "Werkbank"; font-family: "Geist"; font-size: 16px; font-weight: 600; color: Signal.fg; vertical-alignment: center; }
-                Caption12 { text: "Snapmaker 2.0 A350 · CNC · " + root.file-name; vertical-alignment: center; }
+                Caption12 { text: "Snapmaker 2.0 A350 · " + (root.machine == 0 ? "CNC" : "Laser 10 W") + " · " + root.file-name; vertical-alignment: center; }
+                VerticalLayout { alignment: center; Segmented { items: ["CNC", "Laser"]; current <=> root.machine; width: 170px; min-height: 32px; } }
                 Rectangle { horizontal-stretch: 1; }
                 VerticalLayout { alignment: center; Badge { text: "Verbunden"; fill: Signal.success-subtle; ink: Signal.success-fg; dot: Signal.success; } }
                 VerticalLayout { alignment: center; Badge { text: "Nicht an Maschine geprüft"; fill: Signal.warning-subtle; ink: Signal.warning-fg; dot: Signal.warning; } }
@@ -261,18 +300,20 @@ export component App inherits Window {
                     HorizontalLayout { padding-left: 10px; spacing: 12px; alignment: start;
                         Rectangle { width: 10px; height: 10px; y: 7px; background: #ececec; border-width: 1px; border-color: #8a8a8a; }
                         Caption12 { text: "Form"; vertical-alignment: center; }
-                        Rectangle { width: 10px; height: 10px; y: 7px; background: #1f62e033; border-width: 1px; border-color: Signal.focus; }
-                        Caption12 { text: "Werkzeug"; vertical-alignment: center; }
-                        Rectangle { width: 14px; height: 2px; y: 11px; background: Signal.focus; }
-                        Caption12 { text: "Werkzeugweg"; vertical-alignment: center; }
-                        Rectangle { width: 14px; height: 3px; y: 10px; background: #d97706; }
-                        Caption12 { text: "Steg"; vertical-alignment: center; }
+                        if root.machine == 0: Rectangle { width: 10px; height: 10px; y: 7px; background: #1f62e033; border-width: 1px; border-color: Signal.focus; }
+                        if root.machine == 0: Caption12 { text: "Werkzeug"; vertical-alignment: center; }
+                        if root.machine == 0: Rectangle { width: 14px; height: 2px; y: 11px; background: Signal.focus; }
+                        if root.machine == 0: Caption12 { text: "Werkzeugweg"; vertical-alignment: center; }
+                        if root.machine == 0: Rectangle { width: 14px; height: 3px; y: 10px; background: #d97706; }
+                        if root.machine == 0: Caption12 { text: "Steg"; vertical-alignment: center; }
+                        if root.machine == 1: Rectangle { width: 14px; height: 2px; y: 11px; background: #c2410c; }
+                        if root.machine == 1: Caption12 { text: "Laser brennt"; vertical-alignment: center; }
                         rapid-ta := TouchArea { width: rapid-row.preferred-width; mouse-cursor: pointer; clicked => { root.show-rapids = !root.show-rapids; }
                             rapid-row := HorizontalLayout { spacing: 6px;
                                 Rectangle { width: 12px; height: 12px; y: 6px; border-radius: 3px; border-width: 1px; border-color: Signal.border-control; background: root.show-rapids ? Signal.fg : Signal.bg; }
                                 Caption12 { text: "Eilgang"; vertical-alignment: center; } } } } }
                 Rectangle { x: 16px; y: parent.height - 40px; height: 24px; width: 300px; background: Signal.bg; border-radius: Signal.radius-sm; border-width: 1px; border-color: Signal.border;
-                    Mono14 { text: root.segments + " Segmente · " + root.draw-time; x: 8px; font-size: 12px; vertical-alignment: center; } }
+                    Mono14 { text: root.segments + " " + root.seg-unit + " · " + root.draw-time; x: 8px; font-size: 12px; vertical-alignment: center; } }
                 Rectangle { x: 332px; y: parent.height - 40px; height: 24px; width: min(parent.width - 348px, 460px); background: Signal.bg; border-radius: Signal.radius-sm; border-width: 1px; border-color: Signal.border;
                     Caption12 { text: root.sel-text; x: 8px; width: parent.width - 16px; overflow: elide; vertical-alignment: center; } }
             }
@@ -283,7 +324,7 @@ export component App inherits Window {
                 lay := VerticalLayout {
                     padding: 24px; spacing: 16px; alignment: start;
                     Segmented { items: ["Werkzeugweg", "Formen"]; current <=> root.panel; }
-                    if root.panel == 0: VerticalLayout { spacing: 16px;
+                    if root.panel == 0 && root.machine == 0: VerticalLayout { spacing: 16px;
                     Text { text: "Werkzeugweg"; font-family: "Geist"; font-size: 20px; font-weight: 600; color: Signal.fg; }
                     Segmented { items: ["Linie", "Außen", "Innen", "Tasche"]; current <=> root.mode; }
                     if root.mode >= 1: Field { label: "Werkzeugdurchmesser"; value <=> root.tool; unit: "mm"; bad: root.bad[0]; reset => { root.reset-field(0); } }
@@ -300,6 +341,36 @@ export component App inherits Window {
                     Text { visible: root.error != ""; height: root.error != "" ? self.preferred-height : 0px; text: root.error; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.alarm; }
                     Rectangle { height: 1px; background: Signal.border; }
                     HorizontalLayout { Caption12 { text: "Geschätzte Zeit"; } Rectangle { horizontal-stretch: 1; } Mono14 { text: root.estimate; } }
+                    }
+                    if root.panel == 0 && root.machine == 1: VerticalLayout { spacing: 16px;
+                        Text { text: "Laser"; font-family: "Geist"; font-size: 20px; font-weight: 600; color: Signal.fg; }
+                        Segmented { items: ["Linie", "Bild"]; current <=> root.l-mode; }
+                        if root.l-mode == 1: Button { text: "Bild öffnen …"; clicked => { root.open-image(); } }
+                        if root.l-mode == 1: Caption12 { text: root.img-name == "" ? "Noch kein Bild gewählt (PNG oder JPEG)" : root.img-name; wrap: word-wrap; }
+                        if root.l-mode == 1: Segmented { items: ["Schwarz/Weiß", "Graustufen"]; current <=> root.l-img-mode; }
+                        if root.l-mode == 1: Segmented { items: ["Dunkel brennt", "Hell brennt"]; current <=> root.l-invert; }
+                        HorizontalLayout { spacing: 12px;
+                            Field { label: "Leistung"; value <=> root.l-power; unit: "%"; bad: root.l-bad[0]; reset => { root.laser-reset(0); } }
+                            Field { label: "Geschwindigkeit"; value <=> root.l-speed; unit: "mm/min"; bad: root.l-bad[1]; reset => { root.laser-reset(1); } } }
+                        HorizontalLayout { spacing: 12px;
+                            Field { label: "Durchgänge"; value <=> root.l-passes; unit: "×"; bad: root.l-bad[2]; reset => { root.laser-reset(2); } }
+                            if root.l-many: Field { label: "Fokus je Durchgang"; value <=> root.l-focus; unit: "mm"; bad: root.l-bad[3]; reset => { root.laser-reset(3); } } }
+                        if root.l-mode == 1: HorizontalLayout { spacing: 12px;
+                            Field { label: "Linienabstand"; value <=> root.l-interval; unit: "mm"; bad: root.l-bad[4]; reset => { root.laser-reset(4); } }
+                            if root.l-img-mode == 0: Field { label: "Schwellwert"; value <=> root.l-threshold; bad: root.l-bad[5]; reset => { root.laser-reset(5); } } }
+                        if root.l-mode == 1: Field { label: "Bildbreite"; value <=> root.l-width; unit: "mm"; bad: root.l-bad[6]; hint: "Die Höhe folgt dem Seitenverhältnis des Bilds."; reset => { root.laser-reset(6); } }
+                        if root.l-mode == 1: HorizontalLayout { spacing: 12px;
+                            Field { label: "Mitte X"; value <=> root.l-x; unit: "mm"; bad: root.l-bad[7]; reset => { root.laser-reset(7); } }
+                            Field { label: "Mitte Y"; value <=> root.l-y; unit: "mm"; bad: root.l-bad[8]; reset => { root.laser-reset(8); } } }
+                        Button { text: "Vorschau berechnen"; primary: true; enabled: root.valid; clicked => { root.generate(); } }
+                        Text { visible: root.error != ""; height: root.error != "" ? self.preferred-height : 0px; text: root.error; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.alarm; }
+                        Button { text: "G-Code speichern …"; enabled: root.gcode-ready; clicked => { root.save-gcode(); } }
+                        Text { visible: root.l-note != ""; height: root.l-note != "" ? self.preferred-height : 0px; text: root.l-note; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: root.gcode-ready ? Signal.fg-muted : Signal.alarm; }
+                        Rectangle { background: Signal.warning-subtle; border-radius: Signal.radius-sm; height: warn.preferred-height + 20px;
+                            warn := Text { x: 10px; y: 10px; width: parent.width - 20px; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.warning-fg;
+                                text: "Nicht an der Maschine geprüft. Erster Lauf: Reststück, niedrige Leistung, beaufsichtigt, Schutzbrille. Nullpunkt = Mitte des Dokuments: dort den Laser als Arbeitsnullpunkt setzen."; } }
+                        Rectangle { height: 1px; background: Signal.border; }
+                        HorizontalLayout { Caption12 { text: "Geschätzte Zeit"; } Rectangle { horizontal-stretch: 1; } Mono14 { text: root.estimate; } }
                     }
                     if root.panel == 1: VerticalLayout { spacing: 16px;
                         Text { text: "Neue Form"; font-family: "Geist"; font-size: 20px; font-weight: 600; color: Signal.fg; }
