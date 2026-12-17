@@ -1058,7 +1058,7 @@ fn simulate(app: &App, window: &Rc<MinimalSoftwareWindow>, view: &Rc<RefCell<Vie
     check("reset writes the last valid value back", app.get_l_power() == "100" && app.get_valid());
     app.invoke_generate(); ed.borrow_mut().sel = vec![1]; drag_px(at((10.0, 0.0)), 30.0, 0.0);
     check("moving a shape in laser mode recomputes the plan", app.get_gcode_ready());
-    app.set_l_mode(1); app.invoke_fields_changed(); app.invoke_generate(); settle();
+    app.set_l_mode(1); app.invoke_fields_changed(); settle(); app.invoke_generate(); settle();
     check("fill mode hatches the shapes", app.get_gcode_ready() && app.get_segments().parse::<usize>().unwrap_or(0) > 50);
     app.set_l_angle("200".into()); app.invoke_fields_changed(); settle();
     check("a bad hatch angle is caught in fill mode", !app.get_valid());
