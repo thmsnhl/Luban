@@ -10,6 +10,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
 
+mod backdrop;
 mod drag;
 mod laser;
 use drag::{angle_deg, apply as apply_tf, centre, cursor_for, handle_px, hit_handle, rotate_for, scale_for, snap_move, union_bbox, BBox, Handle, Tf, Xf, HANDLES};
@@ -500,12 +501,18 @@ fn fit(size: Pt, w: u32, h: u32) -> f64 { (w as f64 / (size.0 + 20.0)).min(h as 
 #[derive(Default, Clone)]
 struct Overlay { handles: Option<BBox>, guides: Vec<(bool, f64)> }
 
-fn draw(scene: &Scene, sel: &[(bool, Vec<Vec<Pt>>)], ov: &Overlay, w: u32, h: u32, zoom: f64, pan: Pt, px: f32, rapids: bool) -> tiny_skia::Pixmap {
+fn draw(scene: &Scene, sel: &[(bool, Vec<Vec<Pt>>)], ov: &Overlay, w: u32, h: u32, zoom: f64, pan: Pt, px: f32, rapids: bool, back: Option<&BackView>) -> tiny_skia::Pixmap {
     use tiny_skia::*;
     let mut pm = Pixmap::new(w, h).unwrap();
     pm.fill(Color::from_rgba8(0xfa, 0xfa, 0xfa, 255));
     let base = fit(scene.size, w, h) * zoom; // pixels per mm
     let to = |p: Pt| ((w as f64 / 2.0 + pan.0 + p.0 * base) as f32, (h as f64 / 2.0 + pan.1 - p.1 * base) as f32);
+    // a photo underneath everything
+    if let Some(b) = back {
+        let (tl, br) = (to((b.rect.0, b.rect.3)), to((b.rect.2, b.rect.1)));
+        let (sx, sy) = ((br.0 - tl.0) / b.pm.width() as f32, (br.1 - tl.1) / b.pm.height() as f32);
+        pm.draw_pixmap(0, 0, b.pm.as_ref().as_ref(), &PixmapPaint { opacity: b.alpha, quality: FilterQuality::Bilinear, ..Default::default() }, Transform::from_row(sx, 0.0, 0.0, sy, tl.0, tl.1), None);
+    }
     // grid every 10 mm over the document and its margin
     let (gx, gy) = (((scene.size.0 / 2.0 + 10.0) / 10.0).ceil() as i32, ((scene.size.1 / 2.0 + 10.0) / 10.0).ceil() as i32);
     let mut grid = PathBuilder::new();
@@ -536,6 +543,18 @@ fn draw(scene: &Scene, sel: &[(bool, Vec<Vec<Pt>>)], ov: &Overlay, w: u32, h: u3
                 if filled { pm.fill_path(&path, &dp, FillRule::EvenOdd, Transform::identity(), None); }
                 pm.stroke_path(&path, &op, &Stroke { width: 1.5 * px, ..Default::default() }, Transform::identity(), None);
             }
+        }
+    }
+    // corners marked on the photo: a polygon through them and a numbered-by-size dot each (the first is the smallest)
+    if let Some(b) = back {
+        let mut pb = PathBuilder::new();
+        for (i, q) in b.dots.iter().enumerate() { let p = to(*q); if i == 0 { pb.move_to(p.0, p.1) } else { pb.line_to(p.0, p.1) } }
+        if b.dots.len() == 4 { pb.close(); }
+        let mut mp = Paint::default(); mp.set_color_rgba8(0xd9, 0x1e, 0x8c, 255); mp.anti_alias = true;
+        if let Some(path) = pb.finish() { pm.stroke_path(&path, &mp, &Stroke { width: 1.5 * px, ..Default::default() }, Transform::identity(), None); }
+        for (i, q) in b.dots.iter().enumerate() {
+            let p = to(*q); let mut c = PathBuilder::new(); c.push_circle(p.0, p.1, (3.0 + 1.5 * i as f32) * px);
+            if let Some(path) = c.finish() { pm.fill_path(&path, &mp, FillRule::Winding, Transform::identity(), None); }
         }
     }
     // the selection: translucent blue fill; the base shape (first selected) with a solid outline, the others dashed
@@ -698,7 +717,20 @@ fn main() {
 
     let (cw, ch) = (888u32, 696u32);
     let t = Instant::now();
-    let pm = draw(&scene, &sel0, &ov0, cw, ch, 1.0, (0.0, 0.0), 1.0, app.get_show_rapids());
+    // --photo=PATH [--quad=x,y,x,y,x,y,x,y (photo pixels; default: the whole photo)] [--bkw=MM --bkh=MM] [--calib]: the photo backdrop
+    let bk = arg_value("--photo=").and_then(|p| load_image(std::path::Path::new(&p)).ok()).map(|(_, im)| {
+        let mut b = make_backdrop(&im);
+        let (pw, ph) = (b.photo.width() as f64, b.photo.height() as f64);
+        let q: Vec<f64> = arg_value("--quad=").map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
+        b.pts = if q.len() == 8 { q.chunks(2).map(|c| (c[0], c[1])).collect() } else { vec![(0.0, 0.0), (pw, 0.0), (pw, ph), (0.0, ph)] };
+        if !std::env::args().any(|a| a == "--calib") {
+            let g = |k: &str, d: f64| arg_value(k).and_then(|v| v.parse().ok()).unwrap_or(d);
+            if let Err(e) = place_backdrop(&mut b, g("--bkw=", 320.0), g("--bkh=", 350.0)) { eprintln!("{e}"); }
+        }
+        b
+    });
+    let bv = bk.as_ref().and_then(|b| back_view(b, doc.size, (0.0, 0.0)));
+    let pm = draw(&scene, &sel0, &ov0, cw, ch, 1.0, (0.0, 0.0), 1.0, app.get_show_rapids(), bv.as_ref());
     let draw_ms = t.elapsed().as_secs_f64() * 1000.0;
     let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(cw, ch);
     buf.make_mut_bytes().copy_from_slice(pm.data());
@@ -721,9 +753,9 @@ fn main() {
     // stress: canvas with many segments (pan/zoom re-draw cost)
     let big: Vec<_> = (0..200_000).map(|i| { let a = i as f64 * 0.001; ((a.cos() * 50.0, a.sin() * 30.0), ((a + 0.001).cos() * 50.0 + (i % 7) as f64 * 0.1, (a + 0.001).sin() * 30.0)) }).collect();
     let mut mid = Scene::empty((120.0, 80.0)); mid.cuts = big.iter().take(3_000).cloned().collect();
-    let t = Instant::now(); let _ = draw(&mid, &[], &Overlay::default(), cw, ch, 1.0, (0.0, 0.0), 1.0, false); let mid_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let t = Instant::now(); let _ = draw(&mid, &[], &Overlay::default(), cw, ch, 1.0, (0.0, 0.0), 1.0, false, None); let mid_ms = t.elapsed().as_secs_f64() * 1000.0;
     let mut bigs = Scene::empty((120.0, 80.0)); bigs.cuts = big;
-    let t = Instant::now(); let _ = draw(&bigs, &[], &Overlay::default(), cw, ch, 1.0, (0.0, 0.0), 1.0, false); let big_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let t = Instant::now(); let _ = draw(&bigs, &[], &Overlay::default(), cw, ch, 1.0, (0.0, 0.0), 1.0, false, None); let big_ms = t.elapsed().as_secs_f64() * 1000.0;
     println!("toolpath {toolpath_ms:.1} ms, {} segments; draw {draw_ms:.1} ms; ui render {ui_ms:.1} ms; 3k segments with tool footprint {mid_ms:.1} ms; 200k segments {big_ms:.1} ms", scene.cuts.len() + scene.tabs.len());
 }
 
@@ -747,6 +779,54 @@ fn pick_svg() -> Option<std::path::PathBuf> { rfd::FileDialog::new().add_filter(
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn pick_svg() -> Option<std::path::PathBuf> { eprintln!("Kein Öffnen-Dialog auf diesem System: --svg=PFAD benutzen"); None }
 
+/// A photo under the design: first shown as it is for marking four corners, then flattened to millimetres.
+struct Backdrop { photo: Rc<image::RgbaImage>, thumb: Rc<tiny_skia::Pixmap>, calib: bool, pts: Vec<Pt>, placed: Option<(Rc<tiny_skia::Pixmap>, Pt)>, show: bool }
+/// What the canvas draws of it: the picture, the mm rectangle it covers, its opacity and the corners marked so far (mm).
+struct BackView { pm: Rc<tiny_skia::Pixmap>, rect: BBox, alpha: f32, dots: Vec<Pt> }
+
+/// Where the unflattened photo is shown while marking corners: fitted into the document (at least 200 mm), centred.
+fn calib_rect(photo: (u32, u32), doc: Pt) -> BBox {
+    let (bw, bh) = (doc.0.max(200.0), doc.1.max(200.0));
+    let k = (bw / photo.0 as f64).min(bh / photo.1 as f64);
+    let (w, h) = (photo.0 as f64 * k, photo.1 as f64 * k);
+    (-w / 2.0, -h / 2.0, w / 2.0, h / 2.0)
+}
+fn mm_to_photo(r: BBox, photo: (u32, u32), p: Pt) -> Pt { ((p.0 - r.0) / (r.2 - r.0) * photo.0 as f64, (r.3 - p.1) / (r.3 - r.1) * photo.1 as f64) }
+fn photo_to_mm(r: BBox, photo: (u32, u32), q: Pt) -> Pt { (r.0 + q.0 / photo.0 as f64 * (r.2 - r.0), r.3 - q.1 / photo.1 as f64 * (r.3 - r.1)) }
+
+fn back_view(b: &Backdrop, doc: Pt, off: Pt) -> Option<BackView> {
+    let ps = (b.photo.width(), b.photo.height());
+    if b.calib {
+        let r = calib_rect(ps, doc);
+        return Some(BackView { pm: b.thumb.clone(), rect: r, alpha: 1.0, dots: b.pts.iter().map(|&q| photo_to_mm(r, ps, q)).collect() });
+    }
+    let (pm, (w, h)) = b.placed.as_ref()?;
+    if !b.show { return None; }
+    Some(BackView { pm: pm.clone(), rect: (off.0 - w / 2.0, off.1 - h / 2.0, off.0 + w / 2.0, off.1 + h / 2.0), alpha: 0.6, dots: vec![] })
+}
+
+fn make_backdrop(img: &image::DynamicImage) -> Backdrop {
+    let photo = img.to_rgba8();
+    let k = (1600.0 / photo.width().max(photo.height()) as f64).min(1.0);
+    let small = if k < 1.0 { image::imageops::resize(&photo, (photo.width() as f64 * k).round().max(1.0) as u32, (photo.height() as f64 * k).round().max(1.0) as u32, image::imageops::FilterType::Triangle) } else { photo.clone() };
+    let mut pm = tiny_skia::Pixmap::new(small.width(), small.height()).unwrap();
+    pm.data_mut().copy_from_slice(small.as_raw()); // opaque photo: premultiplied equals straight
+    Backdrop { photo: Rc::new(photo), thumb: Rc::new(pm), calib: true, pts: vec![], placed: None, show: true }
+}
+
+/// Flatten the photo along the four marked corners (`w` x `h` mm) into a picture for the canvas.
+fn place_backdrop(b: &mut Backdrop, w: f64, h: f64) -> Result<(), String> {
+    if b.pts.len() != 4 { return Err("Erst vier Ecken anklicken".into()); }
+    let quad = [b.pts[0], b.pts[1], b.pts[2], b.pts[3]];
+    if !backdrop::is_proper_quad(&quad) { return Err("Die Ecken kreuzen sich oder liegen auf einer Linie: neu markieren (oben links, oben rechts, unten rechts, unten links)".into()); }
+    let ppm = (2400.0 / w.max(h)).min(4.0);
+    let (data, nw, nh) = backdrop::flatten(&b.photo, quad, w, h, ppm).ok_or("Entzerren nicht möglich")?;
+    let mut pm = tiny_skia::Pixmap::new(nw, nh).ok_or("Bild zu groß")?;
+    pm.data_mut().copy_from_slice(&data);
+    b.placed = Some((Rc::new(pm), (w, h))); b.calib = false;
+    Ok(())
+}
+
 struct View { zoom: f64, pan: Pt, size: (u32, u32), scale: f64 }
 
 /// Windowed mode (macOS/Windows/Linux desktop): scroll to zoom around the pointer, drag to pan, menu bar, focus ring on the button.
@@ -761,14 +841,17 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
     let llast: Rc<LLast> = Rc::new(RefCell::new(Default::default()));
     let drag = Rc::new(RefCell::new(Drag::Idle));
     let weak = app.as_weak();
+    let back: Rc<RefCell<Option<Backdrop>>> = Rc::new(RefCell::new(None));
     let redraw = {
-        let (view, scene, weak, doc, ed, guides) = (view.clone(), scene.clone(), weak.clone(), doc.clone(), ed.clone(), guides.clone());
+        let (view, scene, weak, doc, ed, guides, back) = (view.clone(), scene.clone(), weak.clone(), doc.clone(), ed.clone(), guides.clone(), back.clone());
         Rc::new(move || {
             let v = view.borrow(); let t = Instant::now();
             let Some(app) = weak.upgrade() else { return };
             let sel = selection_rings(&doc.borrow(), &ed.borrow().sel);
             let ov = Overlay { handles: sel_bbox(&doc.borrow().shapes, &ed.borrow().sel), guides: guides.borrow().clone() };
-            let pm = draw(&scene.borrow(), &sel, &ov, v.size.0.max(1), v.size.1.max(1), v.zoom, v.pan, v.scale as f32, app.get_show_rapids());
+            let off = (app.get_bk_x().trim().replace(',', ".").parse::<f64>().unwrap_or(0.0), app.get_bk_y().trim().replace(',', ".").parse::<f64>().unwrap_or(0.0));
+            let bv = back.borrow().as_ref().and_then(|b| back_view(b, doc.borrow().size, off));
+            let pm = draw(&scene.borrow(), &sel, &ov, v.size.0.max(1), v.size.1.max(1), v.zoom, v.pan, v.scale as f32, app.get_show_rapids(), bv.as_ref());
             let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(pm.width(), pm.height());
             buf.make_mut_bytes().copy_from_slice(pm.data());
             app.set_preview(slint::Image::from_rgba8_premultiplied(buf)); app.set_draw_time(format!("{:.1} ms", t.elapsed().as_secs_f64() * 1000.0).into());
@@ -849,12 +932,26 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
     };
     // pointer: click selects, dragging a shape moves it, dragging a handle scales or rotates, dragging empty space pans
     let xf_of = |v: &View, d: &Doc| Xf { w: v.size.0.max(1) as f64, h: v.size.1.max(1) as f64, base: fit(d.size, v.size.0.max(1), v.size.1.max(1)) * v.zoom, pan: v.pan };
-    { let (doc, ed, view, drag, weak) = (doc.clone(), ed.clone(), view.clone(), drag.clone(), weak.clone());
+    { let (doc, ed, view, drag, weak, back, redraw) = (doc.clone(), ed.clone(), view.clone(), drag.clone(), weak.clone(), back.clone(), redraw.clone());
       app.on_canvas_down(move |x, y, additive| {
-          if weak.upgrade().is_none() { return; }
+          let Some(app) = weak.upgrade() else { return };
           let v = view.borrow(); let d = doc.borrow(); let e = ed.borrow();
           let p = (x as f64 * v.scale, y as f64 * v.scale);
           let xf = xf_of(&v, &d); let mm = xf.mm(p);
+          // marking the corners of the photo: the click is a corner, not a selection
+          { let mut bk = back.borrow_mut();
+            if let Some(b) = bk.as_mut().filter(|b| b.calib) {
+                let ps = (b.photo.width(), b.photo.height());
+                let q = mm_to_photo(calib_rect(ps, d.size), ps, mm);
+                if q.0 >= 0.0 && q.1 >= 0.0 && q.0 <= ps.0 as f64 && q.1 <= ps.1 as f64 && b.pts.len() < 4 {
+                    b.pts.push(q);
+                    app.set_bk_points(b.pts.len() as i32);
+                    app.set_bk_text(if b.pts.len() < 4 { ["Ecke 2 von 4: oben rechts anklicken", "Ecke 3 von 4: unten rechts anklicken", "Ecke 4 von 4: unten links anklicken"][b.pts.len() - 1].into() }
+                        else { "Vier Ecken markiert. Größe des Rechtecks prüfen, dann „Anwenden“.".into() });
+                    drop(bk); drop(v); drop(d); drop(e); redraw();
+                }
+                return;
+            } }
           if let Some(bb) = sel_bbox(&d.shapes, &e.sel) {
               if let Some(h) = hit_handle(bb, &xf, p, 8.0 * v.scale, 26.0 * v.scale) {
                   let kind = match h { Handle::Rotate => Kind::Rotate { about: centre(bb), start: angle_deg(centre(bb), mm) }, _ => Kind::Scale { h, bb } };
@@ -990,6 +1087,44 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
               Ok(t) => { if transform_selected(&mut doc.borrow_mut(), &mut ed.borrow_mut(), t) { show_edit(&app, &ed.borrow(), "Geändert"); after(); } else { show_edit(&app, &ed.borrow(), "Erst eine Form anklicken"); } }
               Err(m) => show_edit(&app, &ed.borrow(), &m) }
       }); }
+    // photo underneath: open, mark four corners, flatten, show
+    { let (back, redraw, w) = (back.clone(), redraw.clone(), weak.clone());
+      app.on_bk_open(move || {
+          let Some(a) = w.upgrade() else { return };
+          let Some(path) = pick_image() else { return };
+          match load_image(&path) {
+              Ok((name, im)) => {
+                  *back.borrow_mut() = Some(make_backdrop(&im));
+                  a.set_bk_name(name.into()); a.set_bk_state(2); a.set_bk_points(0);
+                  a.set_bk_text("Ecke 1 von 4: oben links des Referenzrechtecks anklicken (Ecken des Materials oder der Platte)".into());
+                  redraw();
+              }
+              Err(e) => a.set_bk_text(e.into()),
+          }
+      }); }
+    { let (back, redraw, w) = (back.clone(), redraw.clone(), weak.clone());
+      app.on_bk_mark(move || {
+          let Some(a) = w.upgrade() else { return };
+          if let Some(b) = back.borrow_mut().as_mut() { b.calib = true; b.pts.clear(); a.set_bk_state(2); a.set_bk_points(0); a.set_bk_text("Ecke 1 von 4: oben links anklicken".into()); }
+          redraw();
+      }); }
+    { let (back, redraw, w) = (back.clone(), redraw.clone(), weak.clone());
+      app.on_bk_apply(move || {
+          let Some(a) = w.upgrade() else { return };
+          let g = |t: slint::SharedString| t.trim().replace(',', ".").parse::<f64>().ok().filter(|v| *v >= 10.0 && *v <= 2000.0);
+          let (Some(wm), Some(hm)) = (g(a.get_bk_w()), g(a.get_bk_h())) else { a.set_bk_text("Breite und Höhe des Rechtecks: Zahl von 10 bis 2000 mm".into()); return };
+          if let Some(b) = back.borrow_mut().as_mut() {
+              match place_backdrop(b, wm, hm) {
+                  Ok(()) => { a.set_bk_state(3); a.set_bk_text("Foto liegt unter den Formen. Die Mitte des Rechtecks ist der Nullpunkt (X/Y verschiebt das Foto).".into()); }
+                  Err(e) => a.set_bk_text(e.into()),
+              }
+          }
+          redraw();
+      }); }
+    { let (back, redraw, w) = (back.clone(), redraw.clone(), weak.clone());
+      app.on_bk_clear(move || { if let Some(a) = w.upgrade() { *back.borrow_mut() = None; a.set_bk_state(0); a.set_bk_points(0); a.set_bk_name("".into()); a.set_bk_text("".into()); } redraw(); }); }
+    { let (back, redraw) = (back.clone(), redraw.clone());
+      app.on_bk_view(move |show| { if let Some(b) = back.borrow_mut().as_mut() { b.show = show; } redraw(); }); }
     { let (generate, w, last, llast) = (generate.clone(), weak.clone(), last.clone(), llast.clone());
       app.on_machine_changed(move || { if let Some(a) = w.upgrade() { if a.get_machine() == 1 { refresh_laser(&a, &llast); } else { refresh(&a, &last); } generate(); } }); }
     { let (img, generate, w, llast) = (img.clone(), generate.clone(), weak.clone(), llast.clone());
@@ -1144,6 +1279,36 @@ fn simulate(app: &App, window: &Rc<MinimalSoftwareWindow>, view: &Rc<RefCell<Vie
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_photo_view_maps_clicks_to_photo_pixels_and_back() {
+        let ps = (1200u32, 900u32);
+        let r = calib_rect(ps, (120.0, 80.0));
+        assert!(((r.2 - r.0) / (r.3 - r.1) - 1200.0 / 900.0).abs() < 1e-9, "aspect kept");
+        assert!((r.0 + r.2).abs() < 1e-9 && (r.1 + r.3).abs() < 1e-9, "centred");
+        assert!(r.2 - r.0 <= 200.0 + 1e-9 && r.3 - r.1 <= 200.0 + 1e-9);
+        assert_eq!(mm_to_photo(r, ps, (r.0, r.3)), (0.0, 0.0), "top left corner of the picture");
+        let q = mm_to_photo(r, ps, (r.2, r.1)); assert!((q.0 - 1200.0).abs() < 1e-9 && (q.1 - 900.0).abs() < 1e-9);
+        let m = photo_to_mm(r, ps, (300.0, 450.0)); let back = mm_to_photo(r, ps, m);
+        assert!((back.0 - 300.0).abs() < 1e-9 && (back.1 - 450.0).abs() < 1e-9);
+    }
+    #[test]
+    fn a_backdrop_needs_four_sane_corners_and_lands_centred_on_the_offset() {
+        let img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(400, 300, image::Rgba([200, 150, 90, 255])));
+        let mut b = make_backdrop(&img);
+        assert!(place_backdrop(&mut b, 100.0, 80.0).is_err(), "no corners yet");
+        b.pts = vec![(0.0, 0.0), (400.0, 300.0), (400.0, 0.0), (0.0, 300.0)];
+        assert!(place_backdrop(&mut b, 100.0, 80.0).is_err(), "crossed corners");
+        b.pts = vec![(10.0, 10.0), (390.0, 10.0), (390.0, 290.0), (10.0, 290.0)];
+        place_backdrop(&mut b, 100.0, 80.0).unwrap();
+        assert!(!b.calib);
+        let v = back_view(&b, (120.0, 80.0), (5.0, -3.0)).unwrap();
+        assert_eq!(v.rect, (-45.0, -43.0, 55.0, 37.0));
+        assert!(v.alpha < 1.0 && v.dots.is_empty());
+        b.show = false; assert!(back_view(&b, (120.0, 80.0), (0.0, 0.0)).is_none());
+        b.calib = true; b.show = true; b.pts = vec![(0.0, 0.0)];
+        assert_eq!(back_view(&b, (120.0, 80.0), (0.0, 0.0)).unwrap().dots.len(), 1);
+    }
+
     use super::*;
     const LINE: i32 = 0;
     const OUTSIDE: i32 = 1;

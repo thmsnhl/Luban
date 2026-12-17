@@ -182,6 +182,23 @@ export component App inherits Window {
     in-out property <string> l-speed3: "400";
     in-out property <string> l-passes3: "2";
     callback set-layer(int);
+    callback bk-open();
+    callback bk-mark();
+    callback bk-apply();
+    callback bk-clear();
+    callback bk-view(bool);
+    in-out property <int> bk-state: 0;             // 0 none, 2 marking corners, 3 placed
+    in-out property <int> bk-points: 0;
+    in-out property <string> bk-name: "";
+    in-out property <string> bk-text: "";
+    in-out property <string> bk-w: "320";
+    in-out property <string> bk-h: "350";
+    in-out property <string> bk-x: "0";
+    in-out property <string> bk-y: "0";
+    in-out property <bool> bk-show: true;
+    changed bk-x => { root.view-changed(); }
+    changed bk-y => { root.view-changed(); }
+    changed bk-show => { root.bk-view(root.bk-show); }
     in-out property <int> sel-layer: 0;
     changed l-power2 => { root.fields-changed(); } changed l-speed2 => { root.fields-changed(); } changed l-passes2 => { root.fields-changed(); }
     changed l-power3 => { root.fields-changed(); } changed l-speed3 => { root.fields-changed(); } changed l-passes3 => { root.fields-changed(); }
@@ -256,6 +273,7 @@ export component App inherits Window {
         Menu { title: "Datei";
             MenuItem { title: "Öffnen …"; activated => { root.menu-open(); } }
             MenuItem { title: "Bild öffnen …"; activated => { root.open-image(); } }
+            MenuItem { title: "Foto als Unterlage …"; activated => { root.bk-open(); } }
             MenuItem { title: "Speichern unter …"; activated => { root.menu-save(); } }
             MenuItem { title: "G-Code speichern …"; activated => { root.save-gcode(); } }
             MenuItem { title: "Beenden"; activated => { root.menu-quit(); } }
@@ -430,6 +448,24 @@ export component App inherits Window {
                             Button { text: "Spiegeln ↕"; enabled: root.sel-count >= 1; clicked => { root.transform(4); } } }
                         Text { text: "Laser-Ebene der Auswahl"; font-family: "Geist"; font-size: 14px; font-weight: 600; color: Signal.fg; }
                         Segmented { items: ["Ebene 1", "Ebene 2", "Ebene 3"]; current <=> root.sel-layer; changed(i) => { if root.sel-count >= 1 { root.set-layer(i); } } }
+                        Rectangle { height: 1px; background: Signal.border; }
+                        Text { text: "Foto als Unterlage"; font-family: "Geist"; font-size: 20px; font-weight: 600; color: Signal.fg; }
+                        Button { text: root.bk-state == 0 ? "Foto öffnen …" : "Anderes Foto …"; clicked => { root.bk-open(); } }
+                        if root.bk-state == 2: HorizontalLayout { spacing: 12px;
+                            Field { label: "Breite"; value <=> root.bk-w; unit: "mm"; }
+                            Field { label: "Höhe"; value <=> root.bk-h; unit: "mm"; } }
+                        if root.bk-state == 2: HorizontalLayout { spacing: 12px;
+                            Button { text: "Neu markieren"; clicked => { root.bk-mark(); } }
+                            Button { text: "Anwenden"; primary: true; enabled: root.bk-points == 4; clicked => { root.bk-apply(); } } }
+                        if root.bk-state == 3: HorizontalLayout { spacing: 12px;
+                            Field { label: "Foto X"; value <=> root.bk-x; unit: "mm"; }
+                            Field { label: "Foto Y"; value <=> root.bk-y; unit: "mm"; } }
+                        if root.bk-state == 3: HorizontalLayout { spacing: 12px;
+                            Button { text: root.bk-show ? "Ausblenden" : "Einblenden"; clicked => { root.bk-show = !root.bk-show; } }
+                            Button { text: "Neu markieren"; clicked => { root.bk-mark(); } } }
+                        if root.bk-state != 0: Button { text: "Foto entfernen"; clicked => { root.bk-clear(); } }
+                        if root.bk-name != "": Caption12 { text: root.bk-name; wrap: word-wrap; }
+                        if root.bk-text != "": Text { text: root.bk-text; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.fg-muted; }
                         Text { visible: root.sel-text != ""; text: root.sel-text; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.fg-muted; }
                     }
                 } }
