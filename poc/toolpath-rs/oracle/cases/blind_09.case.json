@@ -1,0 +1,6 @@
+{
+ "width": 30,
+ "height": 20,
+ "curved": true,
+ "known_difference": "Reference turns a <circle> element into a coarse 16-gon, counter-clockwise, starting at a different angle. Luban pre-converts shapes to paths, so we do not copy this; the direction check is skipped for this case."
+}

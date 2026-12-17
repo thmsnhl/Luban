@@ -242,3 +242,16 @@ Scope consequences:
 5. Safety: the first real burn/cut tests need a plan (scrap material, enclosure, eyewear, an attended job). Never run generated G-code on the machine before it has been reviewed.
 
 Open questions: A350 vs A350T/F350 (enclosure), and whether you can run Luban on a Mac to export reference files.
+
+## 14. Phase 2 PoC results: laser vector toolpath in Rust (2026-12-17)
+
+Code: `poc/toolpath-rs` (see its README). A Rust crate turns an SVG into the same toolpath JSON as the reference engine (`LunarTPP`) for laser *vector* jobs, and a differential test compares the two on 26 jobs.
+
+Outcome:
+
+1. **Feasible.** Vector laser toolpaths from open-source parts (`usvg`, `kurbo`) reproduce the reference engine: 26/26 jobs meet the hard requirements (same paths, closedness, direction, header, speeds, power, bounding box, time within 4%) and 25/26 match its path order and entry points exactly. Polygon jobs are command-for-command identical.
+2. **A rewrite does not need `LunarTPP`'s source.** Its behaviour can be learned from output on our own files. Rules found this way: coordinates in mm centred on the canvas with Y up; closed paths enter at the vertex nearest the previous path; the path chain is emitted in reverse; `S` = floor(power% x 255); the bounding box includes the origin; multi-pass is **not** done by the engine (it is applied later in Luban's JS G-code stage).
+3. **Honest limits.** The first 12 unseen cases passed the hard requirements in 7 of 12 before three fixes, so a fresh batch is needed for an unbiased figure. The reference's ordering heuristic is more complex than nearest-neighbour (one 10-path case differs). The machine header lines (`M2000 ...`) were copied, not understood. Nothing has run on a real A350.
+4. **Not covered yet:** fill mode, `bw`/`halftone`/`greyscale` raster modes, rotation/flip, text, multi-pass, G-code text output, CNC, camera aid.
+
+Effect on the plan: the largest unknown in the laser path (can we replace `LunarTPP`?) is answered "yes for vector"; raster engraving and CNC remain to be shown. Suggested next steps, in order: (a) raster `bw`/`greyscale`/`halftone` against the oracle, (b) G-code text output compared with Luban's own generator and, if available, real exports from your machine, (c) CNC contour/pocket with `cavalier_contours`, (d) a fresh blind validation batch.
