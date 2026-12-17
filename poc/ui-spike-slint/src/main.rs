@@ -100,8 +100,8 @@ fn main() {
 /// Windowed mode (macOS/Windows/Linux desktop): scroll to zoom around the pointer, drag to pan, menu bar, focus ring on the button.
 fn interactive(app: App, segs: Vec<((f64, f64), (f64, f64))>) {
     use std::cell::RefCell;
-    struct View { zoom: f64, pan: (f64, f64), size: (u32, u32) }
-    let view = Rc::new(RefCell::new(View { zoom: 1.0, pan: (0.0, 0.0), size: (888, 696) }));
+    struct View { zoom: f64, pan: (f64, f64), size: (u32, u32), scale: f64 }
+    let view = Rc::new(RefCell::new(View { zoom: 1.0, pan: (0.0, 0.0), size: (888, 696), scale: app.window().scale_factor() as f64 }));
     let segs = Rc::new(segs);
     let weak = app.as_weak();
     let redraw = {
@@ -115,18 +115,19 @@ fn interactive(app: App, segs: Vec<((f64, f64), (f64, f64))>) {
         })
     };
     { let (view, redraw) = (view.clone(), redraw.clone());
-      app.on_canvas_size(move |w, h| { { let mut v = view.borrow_mut(); v.size = ((w as f32 * 1.0) as u32, (h as f32 * 1.0) as u32); } redraw(); }); }
+      app.on_canvas_size(move |w, h| { { let mut v = view.borrow_mut(); let sc = v.scale; v.size = ((w as f64 * sc).round() as u32, (h as f64 * sc).round() as u32); } redraw(); }); }
     { let (view, redraw) = (view.clone(), redraw.clone());
-      app.on_canvas_drag(move |dx, dy| { { let mut v = view.borrow_mut(); v.pan.0 += dx as f64; v.pan.1 += dy as f64; } redraw(); }); }
+      app.on_canvas_drag(move |dx, dy| { { let mut v = view.borrow_mut(); let sc = v.scale; v.pan.0 += dx as f64 * sc; v.pan.1 += dy as f64 * sc; } redraw(); }); }
     { let (view, redraw) = (view.clone(), redraw.clone());
       app.on_canvas_scroll(move |dy, x, y| { {
           let mut v = view.borrow_mut();
           if dy == 0.0 && x == 0.0 && y == 0.0 { v.zoom = 1.0; v.pan = (0.0, 0.0); } else {
               let f = (1.0f64 + 0.0015).powf(dy as f64); let nz = (v.zoom * f).clamp(0.2, 60.0); let k = nz / v.zoom;
-              let (cx, cy) = (v.size.0 as f64 / 2.0, v.size.1 as f64 / 2.0);
-              v.pan.0 = (x as f64 - cx) - ((x as f64 - cx) - v.pan.0) * k; v.pan.1 = (y as f64 - cy) - ((y as f64 - cy) - v.pan.1) * k; v.zoom = nz; } } redraw(); }); }
+              let (cx, cy) = (v.size.0 as f64 / 2.0, v.size.1 as f64 / 2.0); let (x, y) = (x as f64 * v.scale, y as f64 * v.scale);
+              v.pan.0 = (x - cx) - ((x - cx) - v.pan.0) * k; v.pan.1 = (y - cy) - ((y - cy) - v.pan.1) * k; v.zoom = nz; } } redraw(); }); }
     { let w = weak.clone(); app.on_menu_quit(move || { if let Some(a) = w.upgrade() { let _ = a.hide(); } }); }
     app.on_menu_open(|| println!("menu: Öffnen"));
     app.on_generate(|| println!("generate clicked"));
+    redraw();
     app.run().unwrap();
 }

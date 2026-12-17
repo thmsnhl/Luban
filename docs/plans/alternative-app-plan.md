@@ -317,3 +317,21 @@ Code: `poc/ui-spike-slint` (screen + screenshot `screenshot.png`), `poc/ui-spike
 **Open before deciding:** run the spike on macOS (text rendering, HiDPI, window chrome, menu bar, VoiceOver), measure pan/zoom with input, and check how Slint handles the Signal focus ring (2 px, offset 2 px) and keyboard navigation. Product name "Werkbank" in the screenshot is a placeholder.
 
 **Update: macOS spike prepared.** `poc/ui-spike-slint` now also runs as a window (winit + femtovg): pan and zoom on the canvas, a native menu bar element, a keyboard focus ring in the Signal style (2 px, 2 px offset), AccessKit enabled. It type-checks for `aarch64-apple-darwin` here, but has not been run on a Mac. `MACOS-CHECKLIST.md` lists 10 checks and what to send back. No decision on the toolkit should be made before those results.
+
+**macOS results (owner, MacBook Pro 14" 2023, M2 Pro, 32 GB, macOS 27.2.1, rustc 1.94.0, Slint 1.18.1).**
+The build needed a lockfile pin: Slint 1.19 requires rustc 1.95 and `parlance` 1.96, so the crate now sets `rust-version = "1.94"`.
+
+| Check | Result |
+| --- | --- |
+| 1 Retina text | pass |
+| 2 Native menu bar | pass |
+| 3 Zoom | works, but the owner reports it only reacted to a three-finger gesture; cause not yet understood |
+| 4 Pan | pass |
+| 5 Resize | **fail**: the window was fixed-size (root `width`/`height` set). Fixed in the next commit, not re-tested on a Mac |
+| 6 Keyboard | Tab and the 2 px focus ring work; **fail**: Space/Return/click did nothing, because the FocusScope sat above the TouchArea. Fixed, not re-tested |
+| 7 Typing | umlauts pass; the emoji picker could not be opened; Japanese IME not tried |
+| 8 VoiceOver | not tested (owner: not needed now) |
+| 9 Dark mode | pass |
+| 10 Idle CPU | pass (Activity Monitor: 0.0 % CPU, 6 threads) |
+
+Redraw time (software canvas, tiny-skia): 0.8 ms zoomed out, 1.4 ms at maximum zoom, 85 segments. The label was empty at startup (fixed). Canvas was drawn at 1x on a Retina display; the next commit draws at the window scale factor.

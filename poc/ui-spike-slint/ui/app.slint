@@ -31,7 +31,6 @@ export global Signal {
 }
 
 component Label14 inherits Text { font-family: "Geist"; font-size: 14px; font-weight: 500; color: Signal.fg; }
-component Copy14 inherits Text { font-family: "Geist"; font-size: 14px; font-weight: 400; color: Signal.fg; }
 component Caption12 inherits Text { font-family: "Geist"; font-size: 12px; font-weight: 400; color: Signal.fg-muted; }
 component Mono14 inherits Text { font-family: "Geist Mono"; font-size: 14px; font-weight: 400; color: Signal.fg; }
 
@@ -40,10 +39,10 @@ component Button {
     in property <bool> primary: false;
     callback clicked();
     min-height: 40px;
-    ta := TouchArea { clicked => { root.clicked(); } }
     fs := FocusScope {
-        key-pressed(e) => { if (e.text == " " || e.text == "\n") { root.clicked(); return accept; } return reject; }
+        key-pressed(e) => { if (e.text == Key.Space || e.text == Key.Return) { root.clicked(); return accept; } return reject; }
     }
+    ta := TouchArea { clicked => { root.clicked(); } }
     // Signal focus ring: 2px, offset 2px, only for keyboard focus
     Rectangle { x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px; border-radius: Signal.radius-sm + 2px;
         border-width: fs.has-focus ? 2px : 0px; border-color: Signal.focus; }
@@ -122,7 +121,7 @@ export component App inherits Window {
     in-out property <string> depth: "2.0";
     in-out property <int> mode: 2;
     callback generate();
-    width: 1280px; height: 800px;
+    preferred-width: 1280px; preferred-height: 800px; min-width: 900px; min-height: 560px;
     background: Signal.bg-subtle;
     default-font-family: "Geist";
     callback menu-open();
