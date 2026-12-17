@@ -265,6 +265,18 @@ fn delete_selected(doc: &mut Doc, ed: &mut Editor) -> bool {
     doc.sync(); true
 }
 
+/// Copies of the selected shapes, 5 mm right and up of the originals; the copies become the selection.
+fn duplicate_selected(doc: &mut Doc, ed: &mut Editor) -> bool {
+    let mut sel = ed.sel.clone(); sel.sort_unstable(); sel.dedup();
+    let copies: Vec<_> = sel.iter().filter_map(|&i| doc.shapes.shapes.get(i)).map(|s| s.translate(5.0, 5.0)).collect();
+    if copies.is_empty() { return false; }
+    ed.hist.record(doc.shapes.clone());
+    let first = doc.shapes.shapes.len();
+    doc.shapes.shapes.extend(copies);
+    ed.sel = (first..doc.shapes.shapes.len()).collect();
+    doc.sync(); true
+}
+
 fn undo_redo(doc: &mut Doc, ed: &mut Editor, redo: bool) -> bool {
     let now = doc.shapes.clone();
     let Some(prev) = (if redo { ed.hist.redo(now) } else { ed.hist.undo(now) }) else { return false };
@@ -1083,6 +1095,11 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
           { let d = doc.borrow(); let mut e = ed.borrow_mut(); e.sel = (0..d.shapes.shapes.len()).collect(); show_edit(&app, &e, ""); show_layer(&app, &d, &e); }
           redraw();
       }); }
+    { let (doc, ed, after, weak) = (doc.clone(), ed.clone(), after_edit.clone(), weak.clone());
+      app.on_duplicate(move || {
+          let Some(app) = weak.upgrade() else { return };
+          if duplicate_selected(&mut doc.borrow_mut(), &mut ed.borrow_mut()) { show_edit(&app, &ed.borrow(), "Dupliziert"); after(); }
+      }); }
     // Esc: abandon a drag in progress and put the shapes back as they were
     { let (doc, drag, guides, after, w) = (doc.clone(), drag.clone(), guides.clone(), after_edit.clone(), weak.clone());
       app.on_edit_cancel(move || {
@@ -1392,6 +1409,10 @@ fn simulate(app: &App, window: &Rc<MinimalSoftwareWindow>, view: &Rc<RefCell<Vie
     { let b0 = bbox(1); app.invoke_nudge(3.0, 0.0); settle();
       let b1 = bbox(1); app.invoke_nudge(-3.0, 0.0); settle();
       check("arrow nudge moves the selection by the given mm", ((b1.0 - b0.0) - 3.0).abs() < 1e-6 && (bbox(1).0 - b0.0).abs() < 1e-6);
+      click(at((10.0, 0.0))); let n = doc.borrow().shapes.shapes.len(); app.invoke_duplicate(); settle();
+      check("duplicate adds a copy and selects it", doc.borrow().shapes.shapes.len() == n + 1 && ed.borrow().sel == vec![n]);
+      app.invoke_edit_undo(); settle(); check("undo removes the copy", doc.borrow().shapes.shapes.len() == n);
+      click(at((10.0, 0.0)));
       app.invoke_select_all(); settle();
       check("select all picks every shape", ed.borrow().sel.len() == doc.borrow().shapes.shapes.len() && ed.borrow().sel.len() >= 2);
       app.invoke_edit_undo(); app.invoke_edit_undo(); settle(); click(at((10.0, 0.0))); }

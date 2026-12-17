@@ -248,6 +248,7 @@ export component App inherits Window {
     callback edit-cancel();
     callback nudge(float, float);
     callback select-all();
+    callback duplicate();
     callback edit-undo();
     callback edit-redo();
     in property <string> sel-text: "";
@@ -340,6 +341,7 @@ export component App inherits Window {
                         if ((e.modifiers.control || e.modifiers.meta) && (e.text == "z" || e.text == "Z")) { if (e.modifiers.shift) { root.edit-redo(); } else { root.edit-undo(); } return accept; }
                         if ((e.modifiers.control || e.modifiers.meta) && (e.text == "y" || e.text == "Y")) { root.edit-redo(); return accept; }
                         if ((e.modifiers.control || e.modifiers.meta) && (e.text == "a" || e.text == "A")) { root.select-all(); return accept; }
+                        if ((e.modifiers.control || e.modifiers.meta) && (e.text == "d" || e.text == "D")) { root.duplicate(); return accept; }
                         if (e.text == Key.LeftArrow) { root.nudge(e.modifiers.shift ? -10 : -1, 0); return accept; }
                         if (e.text == Key.RightArrow) { root.nudge(e.modifiers.shift ? 10 : 1, 0); return accept; }
                         if (e.text == Key.UpArrow) { root.nudge(0, e.modifiers.shift ? 10 : 1); return accept; }
@@ -385,6 +387,7 @@ export component App inherits Window {
                         ToolButton { text: "Schnittmenge"; enabled: root.sel-count >= 2; clicked => { root.edit-op(2); } }
                         ToolButton { text: "Ausschluss"; enabled: root.sel-count >= 2; clicked => { root.edit-op(3); } }
                         ToolButton { text: root.snap ? "Einrasten: an" : "Einrasten: aus"; clicked => { root.snap = !root.snap; } }
+                        ToolButton { text: "Duplizieren"; enabled: root.sel-count >= 1; clicked => { root.duplicate(); } }
                         ToolButton { text: "Löschen"; enabled: root.sel-count >= 1; clicked => { root.edit-delete(); } }
                         ToolButton { text: "Rückgängig"; enabled: root.can-undo; clicked => { root.edit-undo(); } }
                         ToolButton { text: "Wiederholen"; enabled: root.can-redo; clicked => { root.edit-redo(); } }

@@ -447,4 +447,4 @@ Fields added afterwards: cutting feed (10 to 3000 mm/min), plunge feed (10 to 10
 
 ## 25. Keyboard shortcuts
 
-On the canvas: arrow keys nudge the selection 1 mm (Shift: 10 mm, one undo step each), Cmd/Ctrl+A selects all, Cmd/Ctrl+Z undo, Shift+Cmd/Ctrl+Z or Cmd/Ctrl+Y redo, Delete/Backspace deletes the selection, Esc abandons a drag and restores the shapes without an undo step. Clicking the canvas takes keyboard focus; text fields keep their own keys. Disabled while the G-code view is open.
+On the canvas: arrow keys nudge the selection 1 mm (Shift: 10 mm, one undo step each), Cmd/Ctrl+A selects all, Cmd/Ctrl+D (or the "Duplizieren" button) copies the selection 5 mm up and right and selects the copies, Cmd/Ctrl+Z undo, Shift+Cmd/Ctrl+Z or Cmd/Ctrl+Y redo, Delete/Backspace deletes the selection, Esc abandons a drag and restores the shapes without an undo step. Clicking the canvas takes keyboard focus; text fields keep their own keys. Disabled while the G-code view is open.
