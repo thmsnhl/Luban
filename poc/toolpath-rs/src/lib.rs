@@ -283,3 +283,21 @@ pub fn laser_vector_toolpath(svg: &str, s: &LaserVectorSettings) -> Result<Value
         "data": data
     }))
 }
+
+/// Size of an SVG in millimetres, from its own width/height (CSS pixels at 96 per inch, as usvg reads them).
+pub fn svg_size_mm(svg: &str) -> Result<(f64, f64), Error> {
+    let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).map_err(|e| Error::Svg(e.to_string()))?;
+    let s = tree.size();
+    Ok((s.width() as f64 * 25.4 / 96.0, s.height() as f64 * 25.4 / 96.0))
+}
+
+#[cfg(test)]
+mod size_tests {
+    #[test]
+    fn size_in_mm() {
+        let (w, h) = super::svg_size_mm("<svg xmlns='http://www.w3.org/2000/svg' width='100mm' height='50mm'/>").unwrap();
+        assert!((w - 100.0).abs() < 0.01 && (h - 50.0).abs() < 0.01, "{w} {h}");
+        let (w, _) = super::svg_size_mm("<svg xmlns='http://www.w3.org/2000/svg' width='96' height='96'/>").unwrap();
+        assert!((w - 25.4).abs() < 0.001);
+    }
+}
