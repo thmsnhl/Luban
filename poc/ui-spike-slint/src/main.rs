@@ -22,19 +22,56 @@ fn star_svg() -> String {
     format!("<svg xmlns='http://www.w3.org/2000/svg' width='120' height='80' viewBox='0 0 120 80'><path d='{} Z' fill='none' stroke='black'/></svg>", star.join(" "))
 }
 
-/// Parse a form field ("3.175" or "3,175"); must be a finite number > 0.
-fn field(s: &str, name: &str) -> Result<f64, String> {
-    let v: f64 = s.trim().replace(',', ".").parse().map_err(|_| format!("{name}: keine Zahl"))?;
-    if v.is_finite() && v > 0.0 { Ok(v) } else { Err(format!("{name}: muss > 0 sein")) }
+/// Parse a form field ("3.175" or "3,175") into a number within [min, max].
+fn field(s: &str, min: f64, max: f64) -> Result<f64, String> {
+    let v: f64 = s.trim().replace(',', ".").parse().map_err(|_| "keine Zahl".to_string())?;
+    if !v.is_finite() { return Err("keine Zahl".into()); }
+    if v < min || v > max { return Err(format!("zwischen {min} und {max} mm")); }
+    Ok(v)
 }
 
-/// Run our CNC toolpath for the form values. mode: 0 = Pfad, 1 = Kontur, 2 = Tasche. Returns cutting segments and the time estimate in s.
+/// Per-field problems; `None` means the field is fine.
+#[derive(Default, Debug)]
+struct FieldErrs { tool: Option<String>, stepover: Option<String>, depth: Option<String> }
+impl FieldErrs {
+    fn first(&self) -> Option<String> {
+        [("Werkzeugdurchmesser", &self.tool), ("Zustellung seitlich", &self.stepover), ("Frästiefe", &self.depth)]
+            .into_iter().find_map(|(n, e)| e.as_ref().map(|e| format!("{n}: {e}")))
+    }
+}
+
+/// Validate the form. mode: 0 = Pfad, 1 = Kontur, 2 = Tasche. The step-over only matters for a pocket,
+/// where it may not exceed the tool diameter (that would leave uncut strips between the rows).
+fn validate(mode: i32, tool: &str, stepover: &str, depth: &str) -> Result<(f64, f64, f64), FieldErrs> {
+    let mut e = FieldErrs::default();
+    let t = field(tool, 0.1, 25.0).map_err(|m| e.tool = Some(m)).ok();
+    let d = field(depth, 0.05, 50.0).map_err(|m| e.depth = Some(m)).ok();
+    let so = if mode == 2 {
+        match field(stepover, 0.05, 25.0) {
+            Ok(v) if t.map_or(false, |t| v > t) => { e.stepover = Some("größer als der Werkzeugdurchmesser".into()); None }
+            Ok(v) => Some(v),
+            Err(m) => { e.stepover = Some(m); None }
+        }
+    } else { Some(1.0) };
+    match (t, so, d) { (Some(t), Some(so), Some(d)) if e.first().is_none() => Ok((t, so, d)), _ => Err(e) }
+}
+
+/// Run our CNC toolpath for the form values. Returns cutting segments and the time estimate in s.
 fn compute(svg: &str, mode: i32, tool: &str, stepover: &str, depth: &str) -> Result<(Vec<Seg>, f64), String> {
-    let (tool, stepover, depth) = (field(tool, "Werkzeugdurchmesser")?, field(stepover, "Zustellung seitlich")?, field(depth, "Frästiefe")?);
+    let (tool, stepover, depth) = validate(mode, tool, stepover, depth).map_err(|e| e.first().unwrap_or_default())?;
     let path_type = match mode { 0 => PathType::Path, 1 => PathType::Outline, _ => PathType::Pocket };
     let s = CncPathSettings { width_mm: 120.0, height_mm: 80.0, target_depth: depth, step_down: 1.0, step_over: stepover, tool_diameter: tool, path_type, ..Default::default() };
     let tp = cnc_path_toolpath(svg, &s).map_err(|e| format!("{e:?}"))?;
     Ok((cut_segments(&tp), tp["estimatedTime"].as_f64().unwrap_or(0.0)))
+}
+
+/// Mark invalid fields, show the first problem and enable or disable the button.
+fn refresh(app: &App) {
+    match validate(app.get_mode(), &app.get_tool(), &app.get_stepover(), &app.get_depth()) {
+        Ok(_) => { app.set_tool_bad(false); app.set_stepover_bad(false); app.set_depth_bad(false); app.set_error("".into()); app.set_valid(true); }
+        Err(e) => { app.set_tool_bad(e.tool.is_some()); app.set_stepover_bad(e.stepover.is_some()); app.set_depth_bad(e.depth.is_some());
+                    app.set_error(e.first().unwrap_or_default().into()); app.set_valid(false); }
+    }
 }
 
 /// XY polylines of every cutting move (G1 that changes X or Y).
@@ -100,6 +137,8 @@ fn main() {
     app.set_preview(slint::Image::from_rgba8_premultiplied(buf));
 
     if !headless { return interactive(app, segs, svg); }
+    if std::env::args().any(|a| a == "--bad") { app.set_tool("abc".into()); }
+    refresh(&app);
     // render the whole window
     let mut frame = vec![Rgb565Pixel::default(); 0]; let _ = &mut frame;
     let t = Instant::now();
@@ -146,15 +185,18 @@ fn interactive(app: App, segs: Vec<Seg>, svg: String) {
               v.pan.0 = (x - cx) - ((x - cx) - v.pan.0) * k; v.pan.1 = (y - cy) - ((y - cy) - v.pan.1) * k; v.zoom = nz; } } redraw(); }); }
     { let w = weak.clone(); app.on_menu_quit(move || { if let Some(a) = w.upgrade() { let _ = a.hide(); } }); }
     app.on_menu_open(|| println!("menu: Öffnen"));
+    { let w = weak.clone(); app.on_fields_changed(move || { if let Some(a) = w.upgrade() { refresh(&a); } }); }
     { let (segs, redraw, weak) = (segs.clone(), redraw.clone(), weak.clone());
       app.on_generate(move || {
           let Some(app) = weak.upgrade() else { return };
+          if !app.get_valid() { return; }
           match compute(&svg, app.get_mode(), &app.get_tool(), &app.get_stepover(), &app.get_depth()) {
               Ok((new, est)) => { app.set_error("".into()); app.set_estimate(format!("{:.0} s", est).into()); app.set_segments(format!("{}", new.len()).into()); *segs.borrow_mut() = new; redraw(); }
               Err(e) => { app.set_estimate("–".into()); app.set_segments("0".into()); app.set_error(e.into()); segs.borrow_mut().clear(); redraw(); }
           }
       }); }
     redraw();
+    refresh(&app);
     app.run().unwrap();
 }
 
@@ -179,5 +221,13 @@ mod tests {
         assert!(compute(&svg, 2, "abc", "1", "1").is_err());
         assert!(compute(&svg, 2, "3", "0", "1").is_err());
         assert!(compute(&svg, 2, "3", "1", "-1").is_err());
+        assert!(compute(&svg, 2, "3", "4", "1").is_err(), "step-over above the tool diameter leaves uncut strips");
+        assert!(compute(&svg, 2, "", "1", "1").is_err());
+        assert!(compute(&svg, 2, "3", "1", "1e9").is_err());
+        assert!(compute(&svg, 2, "NaN", "1", "1").is_err());
+        // the step-over is ignored outside pocket mode
+        assert!(compute(&svg, 1, "3", "abc", "1").is_ok());
+        let e = validate(2, "x", "4", "1").unwrap_err();
+        assert!(e.tool.is_some() && e.depth.is_none());
     }
 }

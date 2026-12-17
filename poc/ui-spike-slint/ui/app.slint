@@ -37,21 +37,22 @@ component Mono14 inherits Text { font-family: "Geist Mono"; font-size: 14px; fon
 component Button {
     in property <string> text;
     in property <bool> primary: false;
+    in property <bool> enabled: true;
     callback clicked();
     min-height: 40px;
     fs := FocusScope {
-        key-pressed(e) => { if (e.text == Key.Space || e.text == Key.Return) { root.clicked(); return accept; } return reject; }
+        key-pressed(e) => { if (root.enabled && (e.text == Key.Space || e.text == Key.Return)) { root.clicked(); return accept; } return reject; }
     }
-    ta := TouchArea { clicked => { root.clicked(); } }
+    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
     // Signal focus ring: 2px, offset 2px, only for keyboard focus
     Rectangle { x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px; border-radius: Signal.radius-sm + 2px;
         border-width: fs.has-focus ? 2px : 0px; border-color: Signal.focus; }
     Rectangle {
-        background: root.primary ? (ta.has-hover ? Signal.primary-hover : Signal.primary) : (ta.has-hover ? Signal.bg-muted : Signal.bg);
+        background: !root.enabled ? Signal.bg-muted : root.primary ? (ta.has-hover ? Signal.primary-hover : Signal.primary) : (ta.has-hover ? Signal.bg-muted : Signal.bg);
         border-radius: Signal.radius-sm;
         border-width: root.primary ? 0px : 1px;
         border-color: Signal.border-control;
-        Text { text: root.text; font-family: "Geist"; font-size: 14px; font-weight: 500; color: root.primary ? Signal.on-primary : Signal.fg;
+        Text { text: root.text; font-family: "Geist"; font-size: 14px; font-weight: 500; color: !root.enabled ? Signal.fg-muted : root.primary ? Signal.on-primary : Signal.fg;
                horizontal-alignment: center; vertical-alignment: center; }
     }
 }
@@ -94,17 +95,20 @@ component Field {
     in property <string> label;
     in-out property <string> value;
     in property <string> unit;
+    in property <string> hint;
+    in property <bool> bad: false;
     VerticalLayout {
         spacing: 8px;
         Label14 { text: root.label; }
         Rectangle {
-            height: 40px; background: Signal.bg; border-radius: Signal.radius-sm; border-width: 1px; border-color: Signal.border-control;
+            height: 40px; background: Signal.bg; border-radius: Signal.radius-sm; border-width: root.bad ? 2px : 1px; border-color: root.bad ? Signal.alarm : Signal.border-control;
             HorizontalLayout {
                 padding-left: 12px; padding-right: 12px; spacing: 8px;
                 TextInput { text <=> root.value; font-family: "Geist Mono"; font-size: 14px; color: Signal.fg; vertical-alignment: center; }
                 Caption12 { text: root.unit; vertical-alignment: center; }
             }
         }
+        if root.hint != "": Caption12 { text: root.hint; wrap: word-wrap; }
     }
 }
 
@@ -117,11 +121,20 @@ export component App inherits Window {
     in property <string> estimate: "–";
     in property <string> segments: "–";
     in property <string> error: "";
+    in property <bool> valid: true;
+    in property <bool> tool-bad: false;
+    in property <bool> stepover-bad: false;
+    in property <bool> depth-bad: false;
+    callback fields-changed();
     in-out property <string> tool: "3.175";
     in-out property <string> stepover: "1.0";
     in-out property <string> depth: "2.0";
     in-out property <int> mode: 2;
     callback generate();
+    changed tool => { root.fields-changed(); }
+    changed stepover => { root.fields-changed(); }
+    changed depth => { root.fields-changed(); }
+    changed mode => { root.fields-changed(); }
     preferred-width: 1280px; preferred-height: 800px; min-width: 900px; min-height: 560px;
     background: Signal.bg-subtle;
     default-font-family: "Geist";
@@ -173,10 +186,10 @@ export component App inherits Window {
                     padding: 24px; spacing: 16px; alignment: start;
                     Text { text: "Werkzeugweg"; font-family: "Geist"; font-size: 20px; font-weight: 600; color: Signal.fg; }
                     Segmented { items: ["Pfad", "Kontur", "Tasche"]; current <=> root.mode; }
-                    Field { label: "Werkzeugdurchmesser"; value <=> root.tool; unit: "mm"; }
-                    Field { label: "Zustellung seitlich"; value <=> root.stepover; unit: "mm"; }
-                    Field { label: "Frästiefe"; value <=> root.depth; unit: "mm"; }
-                    Button { text: "Werkzeugweg berechnen"; primary: true; clicked => { root.generate(); } }
+                    Field { label: "Werkzeugdurchmesser"; value <=> root.tool; unit: "mm"; bad: root.tool-bad; }
+                    Field { label: "Zustellung seitlich (Step-over)"; value <=> root.stepover; unit: "mm"; bad: root.stepover-bad; hint: "Abstand zwischen zwei Bahnen, nur bei Tasche. Höchstens der Werkzeugdurchmesser."; }
+                    Field { label: "Frästiefe"; value <=> root.depth; unit: "mm"; bad: root.depth-bad; hint: "Gesamttiefe, in Schritten von 1 mm."; }
+                    Button { text: "Werkzeugweg berechnen"; primary: true; enabled: root.valid; clicked => { root.generate(); } }
                     Text { visible: root.error != ""; height: root.error != "" ? self.preferred-height : 0px; text: root.error; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.alarm; }
                     Rectangle { height: 1px; background: Signal.border; }
                     HorizontalLayout { Caption12 { text: "Geschätzte Zeit"; } Rectangle { horizontal-stretch: 1; } Mono14 { text: root.estimate; } }
