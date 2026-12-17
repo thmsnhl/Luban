@@ -252,3 +252,23 @@ fn layers_survive_moves_and_operations() {
     d.set_layer(&[0], 9);
     assert_eq!(d.shapes[0].layer, 2, "layers are 0..=2");
 }
+
+#[test]
+fn layers_survive_a_save_and_load() {
+    let mut d = Design { size: (100.0, 80.0), shapes: vec![Shape::rect(-20.0, 0.0, 20.0, 20.0), Shape::rect(20.0, 0.0, 20.0, 20.0), Shape::rect(0.0, 20.0, 60.0, 8.0)] };
+    // a plate with a hole on layer 3
+    d.shapes.push(Shape { rings: vec![Shape::rect(0.0, -25.0, 30.0, 20.0).rings[0].clone(), Shape::rect(0.0, -25.0, 10.0, 8.0).rings[0].clone()], closed: true, layer: 0 });
+    d.shapes.push(Shape { rings: vec![vec![(-40.0, -30.0), (-30.0, -30.0), (-30.0, -20.0)]], closed: false, layer: 0 });
+    d.set_layer(&[1], 1); d.set_layer(&[3], 2); d.set_layer(&[4], 1);
+    let svg = d.to_svg();
+    assert!(svg.contains("data-layer=\"2\"") && svg.contains("data-layer=\"3\"") && svg.contains("data-layer=\"1\""));
+    let back = Design::from_svg(&svg).unwrap();
+    assert_eq!(back.shapes.len(), 5);
+    let layers: Vec<u8> = back.shapes.iter().map(|s| s.layer).collect();
+    assert_eq!(layers, vec![0, 1, 0, 2, 1]);
+    assert_eq!(back.shapes[3].rings.len(), 2, "the hole is still a hole");
+    assert!(!back.shapes[4].closed);
+    // no layers: a plain file
+    let plain = Design { size: (10.0, 10.0), shapes: vec![Shape::rect(0.0, 0.0, 4.0, 4.0)] }.to_svg();
+    assert!(!plain.contains("data-layer"));
+}

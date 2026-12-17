@@ -169,9 +169,30 @@ impl Design {
         Design { size, shapes: g }
     }
     pub fn from_svg(svg: &str) -> Result<Design, Error> {
+        if let Some(d) = Design::from_layered_svg(svg)? { return Ok(d); }
+        Design::from_plain_svg(svg)
+    }
+    fn from_plain_svg(svg: &str) -> Result<Design, Error> {
         let size = svg_size_mm(svg)?;
         let subs = raw_subpaths(svg, &LaserVectorSettings { width_mm: size.0, height_mm: size.1, ..Default::default() })?;
         Ok(Design::from_subpaths(size, subs))
+    }
+    /// A file this program saved with layers: every path carries `data-layer="n"` (1 to 3). Each path is read on its own
+    /// (so its holes stay holes) and gets that layer. None for any other SVG.
+    fn from_layered_svg(svg: &str) -> Result<Option<Design>, Error> {
+        if !svg.contains("data-layer=\"") { return Ok(None); }
+        let (Some(start), Some(close)) = (svg.find("<svg"), svg.rfind("</svg>")) else { return Ok(None) };
+        let Some(root_end) = svg[start..].find('>').map(|i| start + i + 1) else { return Ok(None) };
+        let (head, body) = (&svg[..root_end], &svg[root_end..close]);
+        let mut out = Design { size: svg_size_mm(svg)?, shapes: vec![] };
+        for el in body.split("<path").skip(1) {
+            let el = el.split("/>").next().unwrap_or("");
+            let layer = el.split("data-layer=\"").nth(1).and_then(|t| t.split('"').next()).and_then(|t| t.parse::<u8>().ok()).unwrap_or(1).clamp(1, 3) - 1;
+            let mut d = Design::from_plain_svg(&format!("{head}<path{el}/></svg>"))?;
+            for sh in &mut d.shapes { sh.layer = layer; }
+            out.shapes.extend(d.shapes);
+        }
+        Ok(Some(out))
     }
     /// The flat list the toolpath code takes: every ring with its closed flag.
     pub fn to_subpaths(&self) -> Vec<(Vec<Pt>, bool)> {
@@ -184,6 +205,7 @@ impl Design {
         let k = 96.0 / 25.4;
         let (w, h) = (self.size.0 * k, self.size.1 * k);
         let mut s = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\" width=\"{w:.3}\" height=\"{h:.3}\" viewBox=\"0 0 {w:.3} {h:.3}\">\n");
+        let layered = self.shapes.iter().any(|s| s.layer > 0);
         for shape in &self.shapes {
             let mut d = String::new();
             for r in &shape.rings {
@@ -193,8 +215,12 @@ impl Design {
                 if shape.closed { d += "Z "; }
             }
             // closed shapes are solid black (holes stay open), as in most drawings; open paths are thin lines
-            let style = if shape.closed { "fill=\"black\" stroke=\"none\" fill-rule=\"evenodd\"" } else { "fill=\"none\" stroke=\"black\" stroke-width=\"0.75\"" };
-            s += &format!("<path d=\"{}\" {style}/>\n", d.trim_end());
+            // layer 1 black, layer 2 red, layer 3 blue; the data-layer attribute is what reading the file back goes by,
+            // and it is written on every path once any shape is off layer 1 (a file without layers stays a plain SVG)
+            let colour = ["black", "#d9381e", "#1f62e0"][shape.layer.min(2) as usize];
+            let style = if shape.closed { format!("fill=\"{colour}\" stroke=\"none\" fill-rule=\"evenodd\"") } else { format!("fill=\"none\" stroke=\"{colour}\" stroke-width=\"0.75\"") };
+            let tag = if layered { format!(" data-layer=\"{}\"", shape.layer + 1) } else { String::new() };
+            s += &format!("<path d=\"{}\" {style}{tag}/>\n", d.trim_end());
         }
         s + "</svg>\n"
     }
