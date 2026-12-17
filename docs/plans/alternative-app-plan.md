@@ -238,7 +238,7 @@ Scope consequences:
 1. **v1 targets exactly this machine**: A350 + 10W laser (with camera aid) + CNC. Other Snapmaker 2.0 sizes, the 1.6W/20W/40W lasers, Artisan, J1 and Ray stay out of v1 (their definitions are data and can be added later).
 2. **Camera aid** (laser camera capture: photograph the bed, place artwork on the material) is in v1 laser scope. It is a laser-specific feature of the 10W module and needs its own phase 4 item; check `src/app/ui/widgets/LaserCameraAidBackground` and `LaserSetBackground` as the reference.
 3. **Reference files:** generate 10 to 15 laser and CNC jobs with Luban on your machine (vector cut, vector fill, bw, halftone, greyscale; CNC contour, pocket, relief) and keep the SVG/image, the settings and the resulting G-code as the oracle set. Real G-code from your own machine is a better truth than `LunarTPP` alone.
-4. **Machine connection:** A350 uses SACP (Wi-Fi/serial); the connection work in phase 5 only needs this machine at first.
+4. **Machine connection:** correction after reading Luban's code: the A350 (Snapmaker 2.0 series) is reached over plain HTTP on port 8080 (`SstpHttpChannel`: connect with a token the touchscreen confirms, status, file upload, start/pause/stop), not SACP. SACP (port 8888, framed packets with CRC8 and checksum) is for the Artisan, J1 and Ray. The connection work in phase 5 only needs this machine at first.
 5. Safety: the first real burn/cut tests need a plan (scrap material, enclosure, eyewear, an attended job). Never run generated G-code on the machine before it has been reviewed.
 
 Open questions: A350 vs A350T/F350 (enclosure), and whether you can run Luban on a Mac to export reference files.
@@ -420,3 +420,13 @@ Same form behaviour as CNC: bad fields turn red with a "Zurücksetzen" link, the
 **Foto als Unterlage** (camera placement, offline slice): Datei › Foto als Unterlage (or the Formen tab) opens any photo of the material, for example one taken with the A350's camera in Luban or with a phone. You click its four corners of a rectangle of known size (top left, top right, bottom right, bottom left; typed width and height in mm), and a perspective transform flattens the photo to millimetres and lays it under the shapes at 60 % opacity. The middle of the rectangle is the work origin, "Foto X/Y" shifts the photo, so the origin can sit on any point of the material: set the laser's work origin on that point of the real material. Only perspective is corrected. Lens distortion (the camera is wide-angle) is not, so accuracy drops towards the edges of the photo: check with a low-power outline burn or a dry run before trusting it. Not done: talking to the camera itself (needs the machine connection, SACP), correcting lens distortion, keeping the photo in the saved file.
 
 Still open for laser: run-boundary framing, and above all one supervised test burn on the real machine to check the origin, the `M2000` set-up lines copied from the reference output, and the power scale. Source for the "unconfirmed" lines: see the comment in `laser_vector_toolpath`.
+
+## 22. Machine connection (first slice, `poc/machine-link`)
+
+Read from Luban's `SstpHttpChannel` (the A350 speaks HTTP, see section 4 above): `POST /api/v1/connect` (form body `token=...`, the first time the touchscreen asks the person to confirm and the reply carries a token to keep), `GET /api/v1/status?token=`, `POST /api/v1/upload` (multipart `token` and `file`), `POST /api/v1/disconnect`. The crate `machine-link` implements exactly these and a command line probe, `machine-probe HOST [TOKEN]`, that connects, prints the machine's reply and status, and disconnects.
+
+**On purpose there is no start, pause, stop or any G-code execution.** Sending a file puts it on the machine; starting is done at the touchscreen, where the person can see the work area, the origin and the material.
+
+Tested against a mock machine written from the same reading of Luban's code (6 tests, plus the probe against a small Python mock), so this proves our requests match what Luban sends, not that a real A350 answers as expected. The reply fields (series, headType, status keys) are unknown until the probe has run against the real machine; the first step is to run it and send back its output (without the token).
+
+Next, after the probe works on the real machine: a connection panel in the app (host, saved token, confirmation hint), a "Auf Maschine übertragen" button next to "G-Code speichern" that uploads the planned G-code, and the machine's status line.
