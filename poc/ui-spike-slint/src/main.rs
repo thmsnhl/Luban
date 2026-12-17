@@ -44,7 +44,8 @@ impl FieldErrs {
 /// where it may not exceed the tool diameter (that would leave uncut strips between the rows).
 fn validate(mode: i32, tool: &str, stepover: &str, depth: &str) -> Result<(f64, f64, f64), FieldErrs> {
     let mut e = FieldErrs::default();
-    let t = field(tool, 0.1, 25.0).map_err(|m| e.tool = Some(m)).ok();
+    // Pfad follows the line itself, so the tool diameter only matters for Kontur and Tasche.
+    let t = if mode >= 1 { field(tool, 0.1, 25.0).map_err(|m| e.tool = Some(m)).ok() } else { Some(field(tool, 0.1, 25.0).unwrap_or(3.175)) };
     let d = field(depth, 0.05, 50.0).map_err(|m| e.depth = Some(m)).ok();
     let so = if mode == 2 {
         match field(stepover, 0.05, 25.0) {
@@ -65,13 +66,29 @@ fn compute(svg: &str, mode: i32, tool: &str, stepover: &str, depth: &str) -> Res
     Ok((cut_segments(&tp), tp["estimatedTime"].as_f64().unwrap_or(0.0)))
 }
 
-/// Mark invalid fields, show the first problem and enable or disable the button.
-fn refresh(app: &App) {
-    match validate(app.get_mode(), &app.get_tool(), &app.get_stepover(), &app.get_depth()) {
-        Ok(_) => { app.set_tool_bad(false); app.set_stepover_bad(false); app.set_depth_bad(false); app.set_error("".into()); app.set_valid(true); }
-        Err(e) => { app.set_tool_bad(e.tool.is_some()); app.set_stepover_bad(e.stepover.is_some()); app.set_depth_bad(e.depth.is_some());
-                    app.set_error(e.first().unwrap_or_default().into()); app.set_valid(false); }
+type Last = std::cell::RefCell<[String; 3]>; // last valid tool, step-over, depth
+
+/// Value to put back into the step-over field: the last valid one, but never above the current tool diameter.
+fn restore_stepover(last: &str, tool: &str) -> String {
+    match (field(last, 0.05, 25.0), field(tool, 0.1, 25.0)) {
+        (Ok(l), Ok(t)) if l > t => tool.trim().replace(',', "."),
+        _ => last.to_string(),
     }
+}
+
+/// Mark invalid fields, show the first problem, enable or disable the button and remember each field's last valid value.
+fn refresh(app: &App, last: &Last) {
+    let (mode, tool, stepover, depth) = (app.get_mode(), app.get_tool().to_string(), app.get_stepover().to_string(), app.get_depth().to_string());
+    let e = match validate(mode, &tool, &stepover, &depth) { Ok(_) => FieldErrs::default(), Err(e) => e };
+    {
+        let mut l = last.borrow_mut();
+        if mode >= 1 && e.tool.is_none() { l[0] = tool.clone(); }
+        if mode == 2 && e.stepover.is_none() && e.tool.is_none() { l[1] = stepover.clone(); }
+        if e.depth.is_none() { l[2] = depth.clone(); }
+    }
+    app.set_tool_bad(e.tool.is_some()); app.set_stepover_bad(e.stepover.is_some()); app.set_depth_bad(e.depth.is_some());
+    app.set_error(e.first().unwrap_or_default().into());
+    app.set_valid(e.first().is_none());
 }
 
 /// XY polylines of every cutting move (G1 that changes X or Y).
@@ -138,7 +155,8 @@ fn main() {
 
     if !headless { return interactive(app, segs, svg); }
     if std::env::args().any(|a| a == "--bad") { app.set_tool("abc".into()); }
-    refresh(&app);
+    if std::env::args().any(|a| a == "--pfad") { app.set_mode(0); }
+    refresh(&app, &Last::new([String::new(), String::new(), String::new()]));
     // render the whole window
     let mut frame = vec![Rgb565Pixel::default(); 0]; let _ = &mut frame;
     let t = Instant::now();
@@ -185,7 +203,11 @@ fn interactive(app: App, segs: Vec<Seg>, svg: String) {
               v.pan.0 = (x - cx) - ((x - cx) - v.pan.0) * k; v.pan.1 = (y - cy) - ((y - cy) - v.pan.1) * k; v.zoom = nz; } } redraw(); }); }
     { let w = weak.clone(); app.on_menu_quit(move || { if let Some(a) = w.upgrade() { let _ = a.hide(); } }); }
     app.on_menu_open(|| println!("menu: Öffnen"));
-    { let w = weak.clone(); app.on_fields_changed(move || { if let Some(a) = w.upgrade() { refresh(&a); } }); }
+    let last: Rc<Last> = Rc::new(RefCell::new([app.get_tool().to_string(), app.get_stepover().to_string(), app.get_depth().to_string()]));
+    { let (w, last) = (weak.clone(), last.clone()); app.on_fields_changed(move || { if let Some(a) = w.upgrade() { refresh(&a, &last); } }); }
+    { let (w, last) = (weak.clone(), last.clone()); app.on_reset_tool(move || { if let Some(a) = w.upgrade() { a.set_tool(last.borrow()[0].clone().into()); } }); }
+    { let (w, last) = (weak.clone(), last.clone()); app.on_reset_stepover(move || { if let Some(a) = w.upgrade() { let v = restore_stepover(&last.borrow()[1], &a.get_tool()); a.set_stepover(v.into()); } }); }
+    { let (w, last) = (weak.clone(), last.clone()); app.on_reset_depth(move || { if let Some(a) = w.upgrade() { a.set_depth(last.borrow()[2].clone().into()); } }); }
     { let (segs, redraw, weak) = (segs.clone(), redraw.clone(), weak.clone());
       app.on_generate(move || {
           let Some(app) = weak.upgrade() else { return };
@@ -196,7 +218,7 @@ fn interactive(app: App, segs: Vec<Seg>, svg: String) {
           }
       }); }
     redraw();
-    refresh(&app);
+    refresh(&app, &last);
     app.run().unwrap();
 }
 
@@ -227,6 +249,10 @@ mod tests {
         assert!(compute(&svg, 2, "NaN", "1", "1").is_err());
         // the step-over is ignored outside pocket mode
         assert!(compute(&svg, 1, "3", "abc", "1").is_ok());
+        // Pfad follows the line itself: tool and step-over are ignored
+        assert!(compute(&svg, 0, "abc", "abc", "1").is_ok());
+        assert_eq!(restore_stepover("3", "2"), "2");
+        assert_eq!(restore_stepover("1.0", "3.175"), "1.0");
         let e = validate(2, "x", "4", "1").unwrap_err();
         assert!(e.tool.is_some() && e.depth.is_none());
     }

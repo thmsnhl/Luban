@@ -91,7 +91,16 @@ component Segmented {
     }
 }
 
+component ResetLink {
+    callback clicked();
+    width: txt.preferred-width + 8px;
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    txt := Text { text: "Zurücksetzen"; font-family: "Geist"; font-size: 12px; font-weight: 500; vertical-alignment: center;
+                  color: ta.has-hover ? Signal.fg : Signal.alarm; }
+}
+
 component Field {
+    callback reset();
     in property <string> label;
     in-out property <string> value;
     in property <string> unit;
@@ -105,7 +114,8 @@ component Field {
             HorizontalLayout {
                 padding-left: 12px; padding-right: 12px; spacing: 8px;
                 TextInput { text <=> root.value; font-family: "Geist Mono"; font-size: 14px; color: Signal.fg; vertical-alignment: center; }
-                Caption12 { text: root.unit; vertical-alignment: center; }
+                if !root.bad: Caption12 { text: root.unit; vertical-alignment: center; }
+                if root.bad: ResetLink { clicked => { root.reset(); } }
             }
         }
         if root.hint != "": Caption12 { text: root.hint; wrap: word-wrap; }
@@ -126,6 +136,9 @@ export component App inherits Window {
     in property <bool> stepover-bad: false;
     in property <bool> depth-bad: false;
     callback fields-changed();
+    callback reset-tool();
+    callback reset-stepover();
+    callback reset-depth();
     in-out property <string> tool: "3.175";
     in-out property <string> stepover: "1.0";
     in-out property <string> depth: "2.0";
@@ -186,9 +199,9 @@ export component App inherits Window {
                     padding: 24px; spacing: 16px; alignment: start;
                     Text { text: "Werkzeugweg"; font-family: "Geist"; font-size: 20px; font-weight: 600; color: Signal.fg; }
                     Segmented { items: ["Pfad", "Kontur", "Tasche"]; current <=> root.mode; }
-                    Field { label: "Werkzeugdurchmesser"; value <=> root.tool; unit: "mm"; bad: root.tool-bad; }
-                    Field { label: "Zustellung seitlich (Step-over)"; value <=> root.stepover; unit: "mm"; bad: root.stepover-bad; hint: "Abstand zwischen zwei Bahnen, nur bei Tasche. Höchstens der Werkzeugdurchmesser."; }
-                    Field { label: "Frästiefe"; value <=> root.depth; unit: "mm"; bad: root.depth-bad; hint: "Gesamttiefe, in Schritten von 1 mm."; }
+                    if root.mode >= 1: Field { label: "Werkzeugdurchmesser"; value <=> root.tool; unit: "mm"; bad: root.tool-bad; reset => { root.reset-tool(); } }
+                    if root.mode == 2: Field { label: "Zustellung seitlich (Step-over)"; value <=> root.stepover; unit: "mm"; bad: root.stepover-bad; hint: "Abstand zwischen zwei Bahnen. Höchstens der Werkzeugdurchmesser."; reset => { root.reset-stepover(); } }
+                    Field { label: "Frästiefe"; value <=> root.depth; unit: "mm"; bad: root.depth-bad; hint: "Gesamttiefe, in Schritten von 1 mm."; reset => { root.reset-depth(); } }
                     Button { text: "Werkzeugweg berechnen"; primary: true; enabled: root.valid; clicked => { root.generate(); } }
                     Text { visible: root.error != ""; height: root.error != "" ? self.preferred-height : 0px; text: root.error; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.alarm; }
                     Rectangle { height: 1px; background: Signal.border; }
