@@ -145,6 +145,18 @@ export component App inherits Window {
     callback canvas-click(float, float, bool);     // x, y, add to selection
     callback edit-op(int);                         // 0 union, 1 subtract, 2 intersect, 3 xor
     callback edit-delete();
+    callback add-shape();
+    callback transform(int);                       // 0 move, 1 rotate, 2 scale, 3 mirror horizontally, 4 mirror vertically
+    in-out property <int> panel: 0;
+    in-out property <int> shape-kind: 0;
+    in-out property <string> new-w: "30";
+    in-out property <string> new-h: "20";
+    in-out property <string> new-x: "0";
+    in-out property <string> new-y: "0";
+    in-out property <string> mv-x: "10";
+    in-out property <string> mv-y: "0";
+    in-out property <string> rot: "90";
+    in-out property <string> scl: "150";
     callback edit-undo();
     callback edit-redo();
     in property <string> sel-text: "";
@@ -270,6 +282,8 @@ export component App inherits Window {
                 Flickable { content-height: lay.preferred-height;
                 lay := VerticalLayout {
                     padding: 24px; spacing: 16px; alignment: start;
+                    Segmented { items: ["Werkzeugweg", "Formen"]; current <=> root.panel; }
+                    if root.panel == 0: VerticalLayout { spacing: 16px;
                     Text { text: "Werkzeugweg"; font-family: "Geist"; font-size: 20px; font-weight: 600; color: Signal.fg; }
                     Segmented { items: ["Linie", "Außen", "Innen", "Tasche"]; current <=> root.mode; }
                     if root.mode >= 1: Field { label: "Werkzeugdurchmesser"; value <=> root.tool; unit: "mm"; bad: root.bad[0]; reset => { root.reset-field(0); } }
@@ -286,6 +300,35 @@ export component App inherits Window {
                     Text { visible: root.error != ""; height: root.error != "" ? self.preferred-height : 0px; text: root.error; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.alarm; }
                     Rectangle { height: 1px; background: Signal.border; }
                     HorizontalLayout { Caption12 { text: "Geschätzte Zeit"; } Rectangle { horizontal-stretch: 1; } Mono14 { text: root.estimate; } }
+                    }
+                    if root.panel == 1: VerticalLayout { spacing: 16px;
+                        Text { text: "Neue Form"; font-family: "Geist"; font-size: 20px; font-weight: 600; color: Signal.fg; }
+                        Segmented { items: ["Rechteck", "Kreis", "Langloch"]; current <=> root.shape-kind; }
+                        HorizontalLayout { spacing: 12px;
+                            Field { label: root.shape-kind == 1 ? "Durchmesser" : "Breite"; value <=> root.new-w; unit: "mm"; }
+                            if root.shape-kind != 1: Field { label: "Höhe"; value <=> root.new-h; unit: "mm"; } }
+                        HorizontalLayout { spacing: 12px;
+                            Field { label: "Mitte X"; value <=> root.new-x; unit: "mm"; }
+                            Field { label: "Mitte Y"; value <=> root.new-y; unit: "mm"; } }
+                        Caption12 { text: "Maße ab der Mitte des Dokuments; Y zeigt nach oben."; wrap: word-wrap; }
+                        Button { text: "Hinzufügen"; primary: true; clicked => { root.add-shape(); } }
+                        Rectangle { height: 1px; background: Signal.border; }
+                        Text { text: "Auswahl verändern"; font-family: "Geist"; font-size: 20px; font-weight: 600; color: Signal.fg; }
+                        HorizontalLayout { spacing: 12px;
+                            Field { label: "Verschieben X"; value <=> root.mv-x; unit: "mm"; }
+                            Field { label: "Verschieben Y"; value <=> root.mv-y; unit: "mm"; } }
+                        Button { text: "Verschieben"; enabled: root.sel-count >= 1; clicked => { root.transform(0); } }
+                        HorizontalLayout { spacing: 12px; alignment: start;
+                            Field { label: "Drehen"; value <=> root.rot; unit: "°"; }
+                            Field { label: "Skalieren"; value <=> root.scl; unit: "%"; } }
+                        HorizontalLayout { spacing: 12px;
+                            Button { text: "Drehen"; enabled: root.sel-count >= 1; clicked => { root.transform(1); } }
+                            Button { text: "Skalieren"; enabled: root.sel-count >= 1; clicked => { root.transform(2); } } }
+                        HorizontalLayout { spacing: 12px;
+                            Button { text: "Spiegeln ↔"; enabled: root.sel-count >= 1; clicked => { root.transform(3); } }
+                            Button { text: "Spiegeln ↕"; enabled: root.sel-count >= 1; clicked => { root.transform(4); } } }
+                        Text { visible: root.sel-text != ""; text: root.sel-text; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.fg-muted; }
+                    }
                 } }
             }
         }

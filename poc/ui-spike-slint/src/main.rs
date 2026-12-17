@@ -1,7 +1,7 @@
 //! UI toolkit spike: the Signal design in Slint, rendering headless with the software renderer.
 //! The canvas is drawn by our own code (tiny-skia) and handed to Slint as an image: Slint has no immediate-mode canvas.
 use luban_toolpath_poc::cnc::*;
-use luban_toolpath_poc::design::{Design, History, Op};
+use luban_toolpath_poc::design::{Design, History, Op, Shape};
 use luban_toolpath_poc::{raw_subpaths, svg_size_mm, LaserVectorSettings};
 use serde_json::Value;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType, Rgb565Pixel};
@@ -226,6 +226,41 @@ fn undo_redo(doc: &mut Doc, ed: &mut Editor, redo: bool) -> bool {
     doc.shapes = prev; ed.sel.clear(); doc.sync(); true
 }
 
+/// A number from a field ("12.5" or "12,5") within [min, max]; the error names the field.
+fn num(s: &str, name: &str, min: f64, max: f64, unit: &str) -> Result<f64, String> {
+    let v: f64 = s.trim().replace(',', ".").parse().map_err(|_| format!("{name}: keine Zahl"))?;
+    if !v.is_finite() || v < min || v > max { return Err(format!("{name}: zwischen {min} und {max}{unit} erwartet")); }
+    Ok(v)
+}
+
+/// Add a new shape (0 rectangle, 1 circle with `w` as its diameter, 2 slot) centred at (x, y) and select it.
+fn add_shape(doc: &mut Doc, ed: &mut Editor, kind: i32, w: f64, h: f64, x: f64, y: f64) -> String {
+    let shape = match kind { 0 => Shape::rect(x, y, w, h), 1 => Shape::ellipse(x, y, w / 2.0, w / 2.0), _ => Shape::slot(x, y, w, h) };
+    ed.hist.record(doc.shapes.clone());
+    doc.shapes.shapes.push(shape);
+    ed.sel = vec![doc.shapes.shapes.len() - 1];
+    doc.sync();
+    ["Rechteck", "Kreis", "Langloch"][kind.clamp(0, 2) as usize].to_string() + " hinzugefügt"
+}
+
+enum Xform { Move(f64, f64), Rotate(f64), Scale(f64), MirrorH, MirrorV }
+
+/// Move, rotate, scale or mirror the selected shapes. Rotation, scaling and mirroring work about the middle of the
+/// selection's bounding box, so a group keeps its arrangement.
+fn transform_selected(doc: &mut Doc, ed: &mut Editor, t: Xform) -> bool {
+    if ed.sel.is_empty() { return false; }
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for &i in &ed.sel { if let Some(sh) = doc.shapes.shapes.get(i) { let b = sh.bbox(); x0 = x0.min(b.0); y0 = y0.min(b.1); x1 = x1.max(b.2); y1 = y1.max(b.3); } }
+    let c = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    ed.hist.record(doc.shapes.clone());
+    for &i in &ed.sel.clone() {
+        let Some(sh) = doc.shapes.shapes.get(i) else { continue };
+        doc.shapes.shapes[i] = match t { Xform::Move(dx, dy) => sh.translate(dx, dy), Xform::Rotate(d) => sh.rotate(c, d), Xform::Scale(f) => sh.scale(c, f, f),
+            Xform::MirrorH => sh.mirror(c, true), Xform::MirrorV => sh.mirror(c, false) };
+    }
+    doc.sync(); true
+}
+
 /// The selected shapes as rings for the canvas; the flag marks the base (first selected).
 fn selection_rings(doc: &Doc, sel: &[usize]) -> Vec<(bool, Vec<Vec<Pt>>)> {
     sel.iter().enumerate().filter_map(|(k, &i)| doc.shapes.shapes.get(i).map(|s| (k == 0, s.rings.clone()))).collect()
@@ -420,6 +455,7 @@ fn main() {
     app.set_file_name(doc.name.clone().into());
     // headless screenshots of every mode and option
     if let Some(m) = arg_value("--mode=").and_then(|v| v.parse::<i32>().ok()) { app.set_mode(m); }
+    if let Some(m) = arg_value("--panel=").and_then(|v| v.parse::<i32>().ok()) { app.set_panel(m); }
     if let Some(d) = arg_value("--dir=").and_then(|v| v.parse::<i32>().ok()) { app.set_dir(d); }
     if let Some(n) = arg_value("--tabs=") { app.set_tab_count(n.into()); }
     if std::env::args().any(|a| a == "--rapids") { app.set_show_rapids(true); }
@@ -566,6 +602,30 @@ fn interactive(app: App, doc: Doc, scene: Scene) {
         };
         if redo { app.on_edit_redo(f); } else { app.on_edit_undo(f); }
     }
+    { let (doc, ed, after, weak) = (doc.clone(), ed.clone(), after_edit.clone(), weak.clone());
+      app.on_add_shape(move || {
+          let Some(app) = weak.upgrade() else { return };
+          let kind = app.get_shape_kind();
+          let r = (|| -> Result<(f64, f64, f64, f64), String> {
+              let w = num(&app.get_new_w(), if kind == 1 { "Durchmesser" } else { "Breite" }, 0.1, 2000.0, " mm")?;
+              let h = if kind == 1 { w } else { num(&app.get_new_h(), "Höhe", 0.1, 2000.0, " mm")? };
+              Ok((w, h, num(&app.get_new_x(), "Mitte X", -2000.0, 2000.0, " mm")?, num(&app.get_new_y(), "Mitte Y", -2000.0, 2000.0, " mm")?))
+          })();
+          match r { Ok((w, h, x, y)) => { let m = add_shape(&mut doc.borrow_mut(), &mut ed.borrow_mut(), kind, w, h, x, y); show_edit(&app, &ed.borrow(), &m); after(); }
+                    Err(m) => show_edit(&app, &ed.borrow(), &m) }
+      }); }
+    { let (doc, ed, after, weak) = (doc.clone(), ed.clone(), after_edit.clone(), weak.clone());
+      app.on_transform(move |kind| {
+          let Some(app) = weak.upgrade() else { return };
+          let t = match kind {
+              0 => num(&app.get_mv_x(), "Verschieben X", -2000.0, 2000.0, " mm").and_then(|x| num(&app.get_mv_y(), "Verschieben Y", -2000.0, 2000.0, " mm").map(|y| Xform::Move(x, y))),
+              1 => num(&app.get_rot(), "Drehen", -360.0, 360.0, "°").map(Xform::Rotate),
+              2 => num(&app.get_scl(), "Skalieren", 1.0, 10000.0, " %").map(|p| Xform::Scale(p / 100.0)),
+              3 => Ok(Xform::MirrorH), _ => Ok(Xform::MirrorV) };
+          match t {
+              Ok(t) => { if transform_selected(&mut doc.borrow_mut(), &mut ed.borrow_mut(), t) { show_edit(&app, &ed.borrow(), "Geändert"); after(); } else { show_edit(&app, &ed.borrow(), "Erst eine Form anklicken"); } }
+              Err(m) => show_edit(&app, &ed.borrow(), &m) }
+      }); }
     // Datei > Öffnen: load an SVG, fit the view and compute with the current form values
     { let (doc, view, generate, weak, ed) = (doc.clone(), view.clone(), generate.clone(), weak.clone(), ed.clone());
       app.on_menu_open(move || {
@@ -766,5 +826,47 @@ mod tests {
         let mut d = two_squares(); let mut ed = Editor::new(); ed.sel = vec![0];
         assert!(run_op(&mut d, &mut ed, 0).is_err());
         assert!(!ed.hist.can_undo() && d.shapes.shapes.len() == 2);
+    }
+
+    #[test]
+    fn new_shapes_have_the_asked_size_and_position_and_are_selected() {
+        let mut d = two_squares(); let mut ed = Editor::new();
+        add_shape(&mut d, &mut ed, 0, 30.0, 20.0, 5.0, -4.0);
+        let b = d.shapes.shapes[2].bbox();
+        assert!((b.0 - -10.0).abs() < 1e-9 && (b.2 - 20.0).abs() < 1e-9 && (b.1 - -14.0).abs() < 1e-9 && (b.3 - 6.0).abs() < 1e-9);
+        assert_eq!(ed.sel, vec![2]);
+        add_shape(&mut d, &mut ed, 1, 10.0, 99.0, 0.0, 0.0);
+        let c = &d.shapes.shapes[3]; assert!((c.area() - std::f64::consts::PI * 25.0).abs() < 0.3, "a circle ignores the height");
+        add_shape(&mut d, &mut ed, 2, 20.0, 6.0, 0.0, 0.0);
+        assert_eq!(d.design.len(), 5);
+        assert!(undo_redo(&mut d, &mut ed, false)); assert_eq!(d.shapes.shapes.len(), 4);
+    }
+    #[test]
+    fn transforms_work_about_the_middle_of_the_selection() {
+        let mut d = two_squares(); let mut ed = Editor::new();
+        add_shape(&mut d, &mut ed, 0, 40.0, 10.0, 0.0, 0.0);
+        let bb = |d: &Doc| d.shapes.shapes[2].bbox();
+        assert!(transform_selected(&mut d, &mut ed, Xform::Rotate(90.0)));
+        let b = bb(&d); assert!((b.2 - b.0 - 10.0).abs() < 1e-6 && (b.3 - b.1 - 40.0).abs() < 1e-6, "{b:?}");
+        transform_selected(&mut d, &mut ed, Xform::Scale(2.0));
+        let b = bb(&d); assert!((b.2 - b.0 - 20.0).abs() < 1e-6 && (b.3 - b.1 - 80.0).abs() < 1e-6 && (b.0 + b.2).abs() < 1e-6);
+        transform_selected(&mut d, &mut ed, Xform::Move(10.0, 5.0));
+        let b = bb(&d); assert!((b.0 + b.2 - 20.0).abs() < 1e-6 && (b.1 + b.3 - 10.0).abs() < 1e-6);
+        let a0 = d.shapes.shapes[2].area();
+        transform_selected(&mut d, &mut ed, Xform::MirrorH); transform_selected(&mut d, &mut ed, Xform::MirrorV);
+        assert!((d.shapes.shapes[2].area() - a0).abs() < 1e-6);
+        assert!(d.shapes.shapes[2].hit((10.0, 5.0)), "mirrored about its own middle, not the origin: the shape stays put");
+        ed.sel.clear(); assert!(!transform_selected(&mut d, &mut ed, Xform::Rotate(10.0)), "nothing selected, nothing changes");
+        // a shape and its selection group keep their arrangement
+        ed.sel = vec![0, 1]; let (a, b2) = (d.shapes.shapes[0].bbox(), d.shapes.shapes[1].bbox());
+        transform_selected(&mut d, &mut ed, Xform::Rotate(360.0));
+        let (a2, b3) = (d.shapes.shapes[0].bbox(), d.shapes.shapes[1].bbox());
+        assert!((a.0 - a2.0).abs() < 1e-6 && (b2.3 - b3.3).abs() < 1e-6);
+    }
+    #[test]
+    fn numbers_in_fields_are_checked() {
+        assert_eq!(num("12,5", "x", 0.0, 20.0, " mm").unwrap(), 12.5);
+        assert!(num("abc", "Breite", 0.0, 20.0, " mm").unwrap_err().starts_with("Breite"));
+        assert!(num("21", "Breite", 0.0, 20.0, " mm").is_err() && num("NaN", "x", 0.0, 20.0, "").is_err());
     }
 }
