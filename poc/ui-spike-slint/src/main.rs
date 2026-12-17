@@ -14,8 +14,31 @@ impl slint::platform::Platform for Headless {
     fn create_window_adapter(&self) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> { Ok(self.window.clone()) }
 }
 
+type Seg = ((f64, f64), (f64, f64));
+
+fn star_svg() -> String {
+    let star: Vec<String> = (0..10).map(|k| { let r = if k % 2 == 0 { 38.0 } else { 17.0 }; let a = std::f64::consts::PI * k as f64 / 5.0;
+        format!("{}{:.2} {:.2}", if k == 0 { "M" } else { "L" }, 60.0 + r * a.cos(), 40.0 + r * a.sin()) }).collect();
+    format!("<svg xmlns='http://www.w3.org/2000/svg' width='120' height='80' viewBox='0 0 120 80'><path d='{} Z' fill='none' stroke='black'/></svg>", star.join(" "))
+}
+
+/// Parse a form field ("3.175" or "3,175"); must be a finite number > 0.
+fn field(s: &str, name: &str) -> Result<f64, String> {
+    let v: f64 = s.trim().replace(',', ".").parse().map_err(|_| format!("{name}: keine Zahl"))?;
+    if v.is_finite() && v > 0.0 { Ok(v) } else { Err(format!("{name}: muss > 0 sein")) }
+}
+
+/// Run our CNC toolpath for the form values. mode: 0 = Pfad, 1 = Kontur, 2 = Tasche. Returns cutting segments and the time estimate in s.
+fn compute(svg: &str, mode: i32, tool: &str, stepover: &str, depth: &str) -> Result<(Vec<Seg>, f64), String> {
+    let (tool, stepover, depth) = (field(tool, "Werkzeugdurchmesser")?, field(stepover, "Zustellung seitlich")?, field(depth, "Frästiefe")?);
+    let path_type = match mode { 0 => PathType::Path, 1 => PathType::Outline, _ => PathType::Pocket };
+    let s = CncPathSettings { width_mm: 120.0, height_mm: 80.0, target_depth: depth, step_down: 1.0, step_over: stepover, tool_diameter: tool, path_type, ..Default::default() };
+    let tp = cnc_path_toolpath(svg, &s).map_err(|e| format!("{e:?}"))?;
+    Ok((cut_segments(&tp), tp["estimatedTime"].as_f64().unwrap_or(0.0)))
+}
+
 /// XY polylines of every cutting move (G1 that changes X or Y).
-fn cut_segments(tp: &Value) -> Vec<((f64, f64), (f64, f64))> {
+fn cut_segments(tp: &Value) -> Vec<Seg> {
     let (mut x, mut y) = (0.0, 0.0);
     let mut out = vec![];
     for c in tp["data"].as_array().unwrap() {
@@ -60,16 +83,12 @@ fn main() {
     }
     let app = App::new().unwrap();
 
-    // toolpath from our crate: a concave star, pocketed with a 3.175 mm end mill
-    let star: Vec<String> = (0..10).map(|k| { let r = if k % 2 == 0 { 38.0 } else { 17.0 }; let a = std::f64::consts::PI * k as f64 / 5.0;
-        format!("{}{:.2} {:.2}", if k == 0 { "M" } else { "L" }, 60.0 + r * a.cos(), 40.0 + r * a.sin()) }).collect();
-    let svg = format!("<svg xmlns='http://www.w3.org/2000/svg' width='120' height='80' viewBox='0 0 120 80'><path d='{} Z' fill='none' stroke='black'/></svg>", star.join(" "));
+    // toolpath from our crate: a concave star, with the tool, step-over and depth taken from the form fields
+    let svg = star_svg();
     let t = Instant::now();
-    let s = CncPathSettings { width_mm: 120.0, height_mm: 80.0, target_depth: 1.0, step_down: 1.0, step_over: 1.0, path_type: PathType::Pocket, ..Default::default() };
-    let tp = cnc_path_toolpath(&svg, &s).unwrap();
+    let (segs, est) = compute(&svg, app.get_mode(), &app.get_tool(), &app.get_stepover(), &app.get_depth()).unwrap();
     let toolpath_ms = t.elapsed().as_secs_f64() * 1000.0;
-    let segs = cut_segments(&tp);
-    app.set_estimate(format!("{:.0} s", tp["estimatedTime"].as_f64().unwrap()).into());
+    app.set_estimate(format!("{:.0} s", est).into());
     app.set_segments(format!("{}", segs.len()).into());
 
     let (cw, ch) = (888u32, 696u32);
@@ -80,7 +99,7 @@ fn main() {
     buf.make_mut_bytes().copy_from_slice(pm.data());
     app.set_preview(slint::Image::from_rgba8_premultiplied(buf));
 
-    if !headless { return interactive(app, segs); }
+    if !headless { return interactive(app, segs, svg); }
     // render the whole window
     let mut frame = vec![Rgb565Pixel::default(); 0]; let _ = &mut frame;
     let t = Instant::now();
@@ -98,17 +117,17 @@ fn main() {
 }
 
 /// Windowed mode (macOS/Windows/Linux desktop): scroll to zoom around the pointer, drag to pan, menu bar, focus ring on the button.
-fn interactive(app: App, segs: Vec<((f64, f64), (f64, f64))>) {
+fn interactive(app: App, segs: Vec<Seg>, svg: String) {
     use std::cell::RefCell;
     struct View { zoom: f64, pan: (f64, f64), size: (u32, u32), scale: f64 }
     let view = Rc::new(RefCell::new(View { zoom: 1.0, pan: (0.0, 0.0), size: (888, 696), scale: app.window().scale_factor() as f64 }));
-    let segs = Rc::new(segs);
+    let segs = Rc::new(RefCell::new(segs));
     let weak = app.as_weak();
     let redraw = {
         let (view, segs, weak) = (view.clone(), segs.clone(), weak.clone());
         Rc::new(move || {
             let v = view.borrow(); let t = Instant::now();
-            let pm = draw(&segs, v.size.0.max(1), v.size.1.max(1), v.zoom, v.pan);
+            let pm = draw(&segs.borrow(), v.size.0.max(1), v.size.1.max(1), v.zoom, v.pan);
             let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(pm.width(), pm.height());
             buf.make_mut_bytes().copy_from_slice(pm.data());
             if let Some(app) = weak.upgrade() { app.set_preview(slint::Image::from_rgba8_premultiplied(buf)); app.set_draw_time(format!("{:.1} ms", t.elapsed().as_secs_f64() * 1000.0).into()); }
@@ -127,7 +146,38 @@ fn interactive(app: App, segs: Vec<((f64, f64), (f64, f64))>) {
               v.pan.0 = (x - cx) - ((x - cx) - v.pan.0) * k; v.pan.1 = (y - cy) - ((y - cy) - v.pan.1) * k; v.zoom = nz; } } redraw(); }); }
     { let w = weak.clone(); app.on_menu_quit(move || { if let Some(a) = w.upgrade() { let _ = a.hide(); } }); }
     app.on_menu_open(|| println!("menu: Öffnen"));
-    app.on_generate(|| println!("generate clicked"));
+    { let (segs, redraw, weak) = (segs.clone(), redraw.clone(), weak.clone());
+      app.on_generate(move || {
+          let Some(app) = weak.upgrade() else { return };
+          match compute(&svg, app.get_mode(), &app.get_tool(), &app.get_stepover(), &app.get_depth()) {
+              Ok((new, est)) => { app.set_error("".into()); app.set_estimate(format!("{:.0} s", est).into()); app.set_segments(format!("{}", new.len()).into()); *segs.borrow_mut() = new; redraw(); }
+              Err(e) => { app.set_estimate("–".into()); app.set_segments("0".into()); app.set_error(e.into()); segs.borrow_mut().clear(); redraw(); }
+          }
+      }); }
     redraw();
     app.run().unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn form_values_drive_the_toolpath() {
+        let svg = star_svg();
+        let (base, t0) = compute(&svg, 2, "3.175", "1.0", "2.0").unwrap();
+        let (wide, _) = compute(&svg, 2, "3.175", "2.0", "2.0").unwrap();
+        let (shallow, t1) = compute(&svg, 2, "3,175", "1.0", "1.0").unwrap();
+        let (outline, _) = compute(&svg, 1, "3.175", "1.0", "2.0").unwrap();
+        assert!(wide.len() < base.len(), "larger step-over means fewer rows");
+        assert_eq!(base.len(), 2 * shallow.len(), "2 mm depth at 1 mm step-down is two passes");
+        assert!(t1 < t0);
+        assert!(!outline.is_empty() && outline.len() != base.len(), "outline and pocket are different toolpaths");
+    }
+    #[test]
+    fn bad_input_is_reported() {
+        let svg = star_svg();
+        assert!(compute(&svg, 2, "abc", "1", "1").is_err());
+        assert!(compute(&svg, 2, "3", "0", "1").is_err());
+        assert!(compute(&svg, 2, "3", "1", "-1").is_err());
+    }
 }

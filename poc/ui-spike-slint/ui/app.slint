@@ -116,6 +116,7 @@ export component App inherits Window {
     callback canvas-size(length, length);
     in property <string> estimate: "–";
     in property <string> segments: "–";
+    in property <string> error: "";
     in-out property <string> tool: "3.175";
     in-out property <string> stepover: "1.0";
     in-out property <string> depth: "2.0";
@@ -176,6 +177,7 @@ export component App inherits Window {
                     Field { label: "Zustellung seitlich"; value <=> root.stepover; unit: "mm"; }
                     Field { label: "Frästiefe"; value <=> root.depth; unit: "mm"; }
                     Button { text: "Werkzeugweg berechnen"; primary: true; clicked => { root.generate(); } }
+                    Text { visible: root.error != ""; height: root.error != "" ? self.preferred-height : 0px; text: root.error; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.alarm; }
                     Rectangle { height: 1px; background: Signal.border; }
                     HorizontalLayout { Caption12 { text: "Geschätzte Zeit"; } Rectangle { horizontal-stretch: 1; } Mono14 { text: root.estimate; } }
                 }
