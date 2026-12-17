@@ -142,3 +142,20 @@ Score each 1–5, weighted:
 4. First milestone: 3D printing only, or all three workspaces?
 5. Extend Signal in place or fork it?
 6. Which Snapmaker machines and modules do you own (defines the test matrix)?
+
+## 11. Phase 0 results (checked 2026-12-17, from Linux; no Mac available)
+
+Method: downloaded the pinned engine packages from npm and read the Mach-O headers (nothing was executed).
+
+| Component | Version | macOS binary |
+| --- | --- | --- |
+| `snapmaker-luban-engine` (`LubanEngine`, printing) | 0.9.1 (latest on npm) | **x86_64 only** |
+| `@snapmaker/snapmaker-lunar` (`LunarSlicer`, `LunarTPP`, `LunarMP`, laser/CNC) | 1.4.9 (latest on npm) | **x86_64 only** (all three) |
+| `@serialport/bindings-cpp` (device serial) | 10.8.0 | universal (x64 + arm64) |
+
+Conclusions:
+
+1. **An arm64 build of upstream Luban is not a real fix.** The app shell can be arm64, but every slice and toolpath job runs one of four Intel-only binaries under Rosetta, which macOS 28 removes. Upstream has published no newer engine versions on npm.
+2. **Building the engines natively for arm64 is therefore the critical path**, for upstream and for the new app. Both packages are AGPL-3.0-or-later, so the source must be obtainable. The npm metadata gives no repository URL, so the next step is locating the source (ask Snapmaker, or check their GitHub org) and building it for arm64.
+3. **Unchecked:** the GitHub releases page (not reachable from this session), so I can't say whether upstream ships an arm64 DMG; the Electron-side native modules other than `serialport`; behaviour on a real Mac.
+4. Phase 2 (engine de-risk) moves up in priority, and may run before or alongside the toolkit spike. If the sources can't be found or built, the laser/CNC toolpath engine has to be reimplemented in Rust (the largest single risk).
