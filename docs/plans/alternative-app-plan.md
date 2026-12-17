@@ -231,7 +231,7 @@ Rough: **laser v1 in ~5–6 months, laser + CNC in ~9–12 months** (1–2 devel
 | --- | --- |
 | Snapmaker 2.0 **A350** | identifier `Snapmaker 2.0 A350` (covers A350/A350T/F350); size 320 x 350 x 325 mm; laser work range up to 345 x 357 x 334 mm |
 | **10W high-power laser** | toolhead `levelTwoLaserToolheadForSM2`, config `laser/a350_10w`, **`supportCameraCapture: true`**, run-boundary mode "Laser Spot" |
-| **CNC module** | either `standardCNCToolheadForSM2` (standard) or `levelTwoCNCToolheadForSM2` (200W high power): **to confirm which** |
+| **CNC module** | `standardCNCToolheadForSM2` (standard CNC; confirmed by owner). The 200W high-power module is out of v1 |
 
 Scope consequences:
 
@@ -241,4 +241,4 @@ Scope consequences:
 4. **Machine connection:** A350 uses SACP (Wi-Fi/serial); the connection work in phase 5 only needs this machine at first.
 5. Safety: the first real burn/cut tests need a plan (scrap material, enclosure, eyewear, an attended job). Never run generated G-code on the machine before it has been reviewed.
 
-Open questions: A350 vs A350T/F350 (enclosure), which CNC module, and whether you can run Luban on a Mac to export reference files.
+Open questions: A350 vs A350T/F350 (enclosure), and whether you can run Luban on a Mac to export reference files.
