@@ -292,3 +292,26 @@ Code: `poc/toolpath-rs/src/cnc.rs`, test `tests/cnc_oracle.rs`.
 2. Together with sections 14 to 17 this gives a complete **SVG/image -> toolpath -> G-code** path in Rust for laser vector, laser bw/greyscale raster and CNC path/outline/pocket, each checked against the reference. The whole chain still has no machine verification.
 3. Gaps before a usable job pipeline: halftone and dot-mode raster, tabs and other tools for CNC, multi-toolpath files, thumbnails, curve flattening parity, G-code analysis/preview, and the machine connection (SACP over Wi-Fi/serial).
 4. Next verification that matters most: export 10 to 15 real jobs from Luban on the owner's Mac and diff our full output against them, then a supervised first burn/cut on scrap.
+
+
+## 19. UI toolkit spike (2026-12-17)
+
+Code: `poc/ui-spike-slint` (screen + screenshot `screenshot.png`), `poc/ui-spike-egui` (canvas cost only).
+
+**What was built:** one realistic screen in Slint with the Signal tokens (colours, radii, Geist at 12/14/16/20 px, 1 px hairlines, the segmented control, fields, primary button and badges re-mapped as in section 13: success = connected, warning = not verified on a machine, red unused). Its canvas shows a real CNC pocket toolpath from the Rust crate.
+
+**Findings (measured here, Linux, software rendering, no GPU):**
+
+| Question | Slint | egui |
+| --- | --- | --- |
+| Signal tokens | A `global Signal` holds every token; components (button, badge, segmented control, field) took about 120 lines, and the result reproduces the design closely | Possible through `Visuals`/styles, but spacing, radii and hairlines are code, not markup |
+| Canvas for toolpaths | No immediate-mode canvas: draw into an image (tiny-skia here: 200k segments in 55-75 ms) or embed a wgpu texture | `Painter` is a natural fit; 200k segments cost 63 ms CPU to tessellate, then GPU draws them |
+| Frame cost of the chrome | 5 ms full 1280x800 frame on one CPU thread | not measured (needs GPU backend) |
+| Licence | GPLv3 or royalty-free or commercial: compatible with this AGPL project | MIT/Apache |
+| Text, IME, accessibility, native menus | Documented support (AccessKit, native menu bar) but NOT verified on macOS | Weaker text editing and accessibility, as documented; not verified |
+
+**Both need the same fix for big jobs:** a custom GPU or level-of-detail canvas (cull to the viewport, merge segments, cache). 200,000 segments exceed a 16 ms budget on the CPU in either toolkit.
+
+**Recommendation (to be confirmed on a Mac):** Slint for the application shell (forms, lists, panels, theming from tokens), with a dedicated canvas (wgpu texture or cached tiny-skia layers) for the toolpath and G-code preview. egui stays the fallback if the canvas dominates the UI. Tauri was not tested; it would reuse the Signal web components directly but reintroduces a web runtime, which is what the Rust rewrite aims to avoid.
+
+**Open before deciding:** run the spike on macOS (text rendering, HiDPI, window chrome, menu bar, VoiceOver), measure pan/zoom with input, and check how Slint handles the Signal focus ring (2 px, offset 2 px) and keyboard navigation. Product name "Werkbank" in the screenshot is a placeholder.

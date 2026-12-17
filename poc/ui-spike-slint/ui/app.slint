@@ -1,0 +1,159 @@
+// Signal design tokens (light theme) as a Slint global. Values from the Signal design system's tokens.json.
+import "../fonts/Geist-Regular.ttf";
+import "../fonts/Geist-Medium.ttf";
+import "../fonts/Geist-SemiBold.ttf";
+import "../fonts/GeistMono-Regular.ttf";
+
+export global Signal {
+    out property <color> bg: #ffffff;
+    out property <color> bg-subtle: #fafafa;
+    out property <color> bg-muted: #f2f2f2;
+    out property <color> border: #ebebeb;
+    out property <color> border-control: #8f8f8f;
+    out property <color> fg: #0a0a0a;
+    out property <color> fg-muted: #666666;
+    out property <color> primary: #0a0a0a;
+    out property <color> primary-hover: #383838;
+    out property <color> on-primary: #ffffff;
+    out property <color> focus: #1f62e0;
+    out property <color> alarm: #dc2626;
+    out property <color> warning: #f5a524;
+    out property <color> warning-subtle: #fff7e6;
+    out property <color> warning-fg: #9a4d00;
+    out property <color> success: #0d9488;
+    out property <color> success-subtle: #effcf9;
+    out property <color> success-fg: #0f766e;
+    out property <color> info-subtle: #eff5ff;
+    out property <color> info-fg: #1d4fd7;
+    out property <length> radius-sm: 6px;
+    out property <length> radius-md: 8px;
+    out property <length> radius-lg: 12px;
+}
+
+component Label14 inherits Text { font-family: "Geist"; font-size: 14px; font-weight: 500; color: Signal.fg; }
+component Copy14 inherits Text { font-family: "Geist"; font-size: 14px; font-weight: 400; color: Signal.fg; }
+component Caption12 inherits Text { font-family: "Geist"; font-size: 12px; font-weight: 400; color: Signal.fg-muted; }
+component Mono14 inherits Text { font-family: "Geist Mono"; font-size: 14px; font-weight: 400; color: Signal.fg; }
+
+component Button {
+    in property <string> text;
+    in property <bool> primary: false;
+    callback clicked();
+    min-height: 40px;
+    ta := TouchArea { clicked => { root.clicked(); } }
+    Rectangle {
+        background: root.primary ? (ta.has-hover ? Signal.primary-hover : Signal.primary) : (ta.has-hover ? Signal.bg-muted : Signal.bg);
+        border-radius: Signal.radius-sm;
+        border-width: root.primary ? 0px : 1px;
+        border-color: Signal.border-control;
+        Text { text: root.text; font-family: "Geist"; font-size: 14px; font-weight: 500; color: root.primary ? Signal.on-primary : Signal.fg;
+               horizontal-alignment: center; vertical-alignment: center; }
+    }
+}
+
+component Badge {
+    in property <string> text;
+    in property <color> fill;
+    in property <color> ink;
+    in property <color> dot;
+    height: 24px;
+    width: label.preferred-width + 26px;
+    Rectangle {
+        background: root.fill; border-radius: Signal.radius-sm;
+        Rectangle { x: 8px; y: (parent.height - 6px) / 2; width: 6px; height: 6px; background: root.dot; border-radius: 3px; }
+        label := Text { x: 18px; text: root.text; font-family: "Geist"; font-size: 12px; font-weight: 500; color: root.ink; vertical-alignment: center; height: parent.height; }
+    }
+}
+
+component Segmented {
+    in property <[string]> items;
+    in-out property <int> current;
+    callback changed(int);
+    min-height: 40px;
+    Rectangle {
+        background: Signal.bg-muted; border-radius: Signal.radius-sm;
+        HorizontalLayout {
+            padding: 4px; spacing: 0px;
+            for item[i] in root.items: Rectangle {
+                background: i == root.current ? Signal.bg : transparent;
+                border-radius: Signal.radius-sm;
+                drop-shadow-blur: i == root.current ? 2px : 0px; drop-shadow-color: #0000000f; drop-shadow-offset-y: 1px;
+                Text { text: item; font-family: "Geist"; font-size: 14px; font-weight: 500; color: i == root.current ? Signal.fg : Signal.fg-muted; horizontal-alignment: center; vertical-alignment: center; }
+                TouchArea { clicked => { root.current = i; root.changed(i); } }
+            }
+        }
+    }
+}
+
+component Field {
+    in property <string> label;
+    in-out property <string> value;
+    in property <string> unit;
+    VerticalLayout {
+        spacing: 8px;
+        Label14 { text: root.label; }
+        Rectangle {
+            height: 40px; background: Signal.bg; border-radius: Signal.radius-sm; border-width: 1px; border-color: Signal.border-control;
+            HorizontalLayout {
+                padding-left: 12px; padding-right: 12px; spacing: 8px;
+                TextInput { text <=> root.value; font-family: "Geist Mono"; font-size: 14px; color: Signal.fg; vertical-alignment: center; }
+                Caption12 { text: root.unit; vertical-alignment: center; }
+            }
+        }
+    }
+}
+
+export component App inherits Window {
+    in property <image> preview;
+    in property <string> estimate: "–";
+    in property <string> segments: "–";
+    in-out property <string> tool: "3.175";
+    in-out property <string> stepover: "1.0";
+    in-out property <string> depth: "2.0";
+    in-out property <int> mode: 2;
+    callback generate();
+    width: 1280px; height: 800px;
+    background: Signal.bg-subtle;
+    default-font-family: "Geist";
+
+    VerticalLayout {
+        // top bar
+        Rectangle {
+            height: 56px; background: Signal.bg;
+            Rectangle { y: parent.height - 1px; height: 1px; background: Signal.border; }
+            HorizontalLayout {
+                padding-left: 24px; padding-right: 24px; spacing: 16px;
+                Text { text: "Werkbank"; font-family: "Geist"; font-size: 16px; font-weight: 600; color: Signal.fg; vertical-alignment: center; }
+                Caption12 { text: "Snapmaker 2.0 A350 · CNC"; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 1; }
+                VerticalLayout { alignment: center; Badge { text: "Verbunden"; fill: Signal.success-subtle; ink: Signal.success-fg; dot: Signal.success; } }
+                VerticalLayout { alignment: center; Badge { text: "Nicht an Maschine geprüft"; fill: Signal.warning-subtle; ink: Signal.warning-fg; dot: Signal.warning; } }
+            }
+        }
+        HorizontalLayout {
+            padding: 24px; spacing: 24px;
+            // canvas card
+            Rectangle {
+                horizontal-stretch: 1; background: Signal.bg; border-radius: Signal.radius-lg; border-width: 1px; border-color: Signal.border; clip: true;
+                Image { source: root.preview; width: parent.width; height: parent.height; image-fit: fill; }
+                Rectangle { x: 16px; y: parent.height - 40px; height: 24px; width: 220px; background: Signal.bg; border-radius: Signal.radius-sm; border-width: 1px; border-color: Signal.border;
+                    Mono14 { text: root.segments + " Segmente"; x: 8px; font-size: 12px; vertical-alignment: center; } }
+            }
+            // inspector
+            Rectangle {
+                width: 320px; background: Signal.bg; border-radius: Signal.radius-lg; border-width: 1px; border-color: Signal.border;
+                VerticalLayout {
+                    padding: 24px; spacing: 16px; alignment: start;
+                    Text { text: "Werkzeugweg"; font-family: "Geist"; font-size: 20px; font-weight: 600; color: Signal.fg; }
+                    Segmented { items: ["Pfad", "Kontur", "Tasche"]; current <=> root.mode; }
+                    Field { label: "Werkzeugdurchmesser"; value <=> root.tool; unit: "mm"; }
+                    Field { label: "Zustellung seitlich"; value <=> root.stepover; unit: "mm"; }
+                    Field { label: "Frästiefe"; value <=> root.depth; unit: "mm"; }
+                    Button { text: "Werkzeugweg berechnen"; primary: true; clicked => { root.generate(); } }
+                    Rectangle { height: 1px; background: Signal.border; }
+                    HorizontalLayout { Caption12 { text: "Geschätzte Zeit"; } Rectangle { horizontal-stretch: 1; } Mono14 { text: root.estimate; } }
+                }
+            }
+        }
+    }
+}
