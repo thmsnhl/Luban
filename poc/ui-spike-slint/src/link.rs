@@ -86,7 +86,7 @@ mod tests {
     }
     #[test]
     fn the_address_and_token_are_remembered_privately() {
-        let dir = std::env::temp_dir().join(format!("werkbank-test-{}", std::process::id())); std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::env::temp_dir().join(format!("werkbank-link-test-{}", std::process::id())); std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("m.json");
         assert_eq!(load(&p), ("".to_string(), None));
         save(&p, "192.168.1.20", Some("tok")).unwrap();

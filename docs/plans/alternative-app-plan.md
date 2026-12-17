@@ -464,3 +464,5 @@ Three columns like Figma instead of a floating card plus inspector: left a layer
 Update to 28: "Langloch" is gone as its own shape. A rectangle has an "Eckenradius" (0 = square; half the short side = a slot). The canvas accent (selection, toolpath, tool swath, selection box) is a muted slate blue (#5b6f8f) instead of the bright #1f62e0; the Signal focus ring keeps its blue. Laser layer 3 stays bright blue so layers remain distinguishable.
 
 Update to 28: with one plain or rounded rectangle selected, the Form tab shows "Eckenradius der Auswahl" and a "Setzen" button. The radius is read back from the outline itself (so it works after saving, loading and moving), the size, place and laser layer stay, one undo step. Rotated rectangles and rectangles that have been combined with other shapes are not recognised.
+
+Update to 28: moving, mirroring and scaling (handles or the Skalieren field) a rounded rectangle rebuilds it from its new box with the same corner radius, so width and height change separately from the radius and the fields stay. Rotating turns it into a plain outline (no more radius field). The two flaky tests were a shared temp folder name; fixed.

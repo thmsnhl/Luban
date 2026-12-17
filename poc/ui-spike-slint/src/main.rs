@@ -328,8 +328,8 @@ fn transform_selected(doc: &mut Doc, ed: &mut Editor, t: Xform) -> bool {
     ed.hist.record(doc.shapes.clone());
     for &i in &ed.sel.clone() {
         let Some(sh) = doc.shapes.shapes.get(i) else { continue };
-        doc.shapes.shapes[i] = match t { Xform::Move(dx, dy) => sh.translate(dx, dy), Xform::Rotate(d) => sh.rotate(c, d), Xform::Scale(f) => sh.scale(c, f, f),
-            Xform::MirrorH => sh.mirror(c, true), Xform::MirrorV => sh.mirror(c, false) };
+        doc.shapes.shapes[i] = match t { Xform::Move(dx, dy) => keep_corners(sh, sh.translate(dx, dy)), Xform::Rotate(d) => sh.rotate(c, d), Xform::Scale(f) => keep_corners(sh, sh.scale(c, f, f)),
+            Xform::MirrorH => keep_corners(sh, sh.mirror(c, true)), Xform::MirrorV => keep_corners(sh, sh.mirror(c, false)) };
     }
     doc.sync(); true
 }
@@ -378,6 +378,19 @@ fn corner_radius(sh: &Shape) -> Option<f64> {
     let cp = &cand.rings[0];
     if cp.len() != pts.len() || !cp.iter().all(|c| pts.iter().any(|p| (p.0 - c.0).abs() < 1e-6 && (p.1 - c.1).abs() < 1e-6)) { return None; }
     Some(if r < 1e-6 { 0.0 } else { r })
+}
+
+/// After an axis-aligned change (move, scale, mirror) a rounded rectangle is rebuilt from its new box with the same
+/// corner radius, so resizing changes width and height but never squashes the corners. Other shapes pass through.
+fn keep_corners(before: &Shape, after: Shape) -> Shape {
+    match corner_radius(before) {
+        Some(r) if r > 0.0 => {
+            let (x0, y0, x1, y1) = after.bbox();
+            if x1 - x0 < 1e-6 || y1 - y0 < 1e-6 { return after; }
+            let mut n = Shape::rounded_rect((x0 + x1) / 2.0, (y0 + y1) / 2.0, x1 - x0, y1 - y0, r); n.layer = after.layer; n
+        }
+        _ => after,
+    }
 }
 
 /// Give the selected rectangle new corner radius, keeping its size, place and layer. One undo step.
@@ -1138,7 +1151,9 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
                       Kind::Scale { h, bb } => scale_for(*bb, *h, cur),
                       Kind::Rotate { about, start } => rotate_for(*about, *start, cur),
                   };
-                  for (i, sh) in apply_tf(orig, &tf) { d.shapes.shapes[i] = sh; }
+                  for (i, sh) in apply_tf(orig, &tf) {
+                      d.shapes.shapes[i] = if matches!(tf, Tf::Rotate(..)) { sh } else { keep_corners(&orig.iter().find(|(j, _)| *j == i).map(|(_, o)| o.clone()).unwrap_or_else(|| sh.clone()), sh) };
+                  }
                   d.sync_view();
                   if !*changed { *changed = true; }
                   // the old toolpath no longer fits: show the bare design while dragging
@@ -1644,6 +1659,22 @@ fn simulate(app: &App, window: &Rc<MinimalSoftwareWindow>, view: &Rc<RefCell<Vie
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn resizing_a_rounded_rectangle_keeps_its_radius() {
+        let mut d = two_squares(); let mut ed = Editor::new();
+        add_shape(&mut d, &mut ed, 0, 30.0, 20.0, 5.0, -4.0, 4.0);
+        let i = ed.sel[0];
+        let tf = Tf::Scale((5.0, -4.0), 2.0, 0.75);
+        let moved = apply_tf(&[(i, d.shapes.shapes[i].clone())], &tf);
+        let k = keep_corners(&d.shapes.shapes[i], moved[0].1.clone());
+        let b = k.bbox(); assert!(((b.2 - b.0) - 60.0).abs() < 1e-6 && ((b.3 - b.1) - 15.0).abs() < 1e-6);
+        assert!((corner_radius(&k).unwrap() - 4.0).abs() < 1e-6, "the radius does not scale with the box");
+        assert!(corner_radius(&moved[0].1).is_none(), "plain scaling does distort it");
+        assert!(transform_selected(&mut d, &mut ed, Xform::Scale(1.5)));
+        assert!((corner_radius(&d.shapes.shapes[i]).unwrap() - 4.0).abs() < 1e-6);
+        assert!(transform_selected(&mut d, &mut ed, Xform::MirrorH) && transform_selected(&mut d, &mut ed, Xform::Move(3.0, 3.0)));
+        assert!((corner_radius(&d.shapes.shapes[i]).unwrap() - 4.0).abs() < 1e-6);
+    }
     #[test]
     fn corner_radius_is_found_and_changed() {
         let mut d = two_squares(); let mut ed = Editor::new();
