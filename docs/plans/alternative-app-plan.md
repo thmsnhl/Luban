@@ -159,3 +159,21 @@ Conclusions:
 2. **Building the engines natively for arm64 is therefore the critical path**, for upstream and for the new app. Both packages are AGPL-3.0-or-later, so the source must be obtainable. The npm metadata gives no repository URL, so the next step is locating the source (ask Snapmaker, or check their GitHub org) and building it for arm64.
 3. **Unchecked:** the GitHub releases page (not reachable from this session), so I can't say whether upstream ships an arm64 DMG; the Electron-side native modules other than `serialport`; behaviour on a real Mac.
 4. Phase 2 (engine de-risk) moves up in priority, and may run before or alongside the toolkit spike. If the sources can't be found or built, the laser/CNC toolpath engine has to be reimplemented in Rust (the largest single risk).
+
+## 12. Engine source search (2026-12-17)
+
+Searched Snapmaker's GitHub org and the binaries' embedded strings (build paths, CI names). Read-only; nothing was built.
+
+| Engine | Used by Luban for | Public source | Licence | arm64 macOS |
+| --- | --- | --- | --- | --- |
+| `LunarSlicer` | 3D slicing / support in the Lunar package | `Snapmaker/LunarSlicer` (C++, CuraEngine-based, last commit "add arm64", Apr 2025) | AGPL-3.0 | **CI builds macOS x64 + arm64**, signed zips attached to GitHub releases |
+| `LunarMP` | model repair, check, simplify | `Snapmaker/LunarMP` (C++, CGAL/Boost/GMP) | **no licence file** | **CI has an arm64 job** (`macos-14`) plus arm64 fix scripts |
+| `LunarTPP` | **laser and CNC toolpaths** | **none found** | unknown (binary is in an AGPL npm package) | none published |
+| `LubanEngine` | 3D print slicing (`snapmaker-luban-engine`, imported in `src/server/slicer/slice.js`) | **none found** (older CuraEngine fork) | AGPL-3.0-or-later (npm metadata) | none published |
+
+Conclusions:
+
+1. **arm64 is feasible for slicing and mesh repair.** Snapmaker already builds `LunarSlicer` and `LunarMP` for arm64 in CI; the arm64 zips are on their GitHub releases but are not in the npm packages Luban uses. Next: build both from source on a Mac and confirm they slice and repair a test model. Whether `LunarSlicer` can replace `LubanEngine` (profile and setting compatibility) is **unverified**.
+2. **Laser/CNC toolpaths are the blocker.** `LunarTPP` has no public source and no arm64 build. Options, in order: (a) ask Snapmaker for the source or an arm64 build (the npm package is AGPL, so source should be available on request); (b) reimplement toolpath generation in Rust, using Luban's own JS toolpath code (`src/server/lib/ToolPathGenerator`) and `LunarTPP`'s observable behaviour as reference.
+3. **`LunarMP` has no licence file.** Before shipping or redistributing it, ask Snapmaker for a licence; do not assume AGPL.
+4. Suggested first message to Snapmaker (needs your approval before sending): request the `LunarTPP` / `LubanEngine` source or arm64 builds, and a licence for `LunarMP`.
