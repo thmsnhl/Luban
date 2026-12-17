@@ -178,18 +178,21 @@ impl Design {
     }
     /// An SVG of the design in millimetres, one even-odd path per shape (closed shapes filled black, so any viewer shows them). Reading it back gives the same rings.
     pub fn to_svg(&self) -> String {
-        let (w, h) = self.size;
-        let mut s = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w:.3}mm\" height=\"{h:.3}mm\" viewBox=\"0 0 {w:.3} {h:.3}\">\n");
+        // Pixel units at 96 dpi, like the files drawing programs write: Apple's Preview shows nothing for a size in mm.
+        // Reading the file back converts px to mm again, so sizes and shapes survive the round trip.
+        let k = 96.0 / 25.4;
+        let (w, h) = (self.size.0 * k, self.size.1 * k);
+        let mut s = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\" width=\"{w:.3}\" height=\"{h:.3}\" viewBox=\"0 0 {w:.3} {h:.3}\">\n");
         for shape in &self.shapes {
             let mut d = String::new();
             for r in &shape.rings {
                 for (i, p) in r.iter().enumerate() {
-                    d += &format!("{}{:.3} {:.3} ", if i == 0 { "M" } else { "L" }, p.0 + w / 2.0, h / 2.0 - p.1);
+                    d += &format!("{}{:.3} {:.3} ", if i == 0 { "M" } else { "L" }, (p.0 + self.size.0 / 2.0) * k, (self.size.1 / 2.0 - p.1) * k);
                 }
                 if shape.closed { d += "Z "; }
             }
             // closed shapes are solid black (holes stay open), as in most drawings; open paths are thin lines
-            let style = if shape.closed { "fill=\"black\" stroke=\"none\" fill-rule=\"evenodd\"" } else { "fill=\"none\" stroke=\"black\" stroke-width=\"0.2\"" };
+            let style = if shape.closed { "fill=\"black\" stroke=\"none\" fill-rule=\"evenodd\"" } else { "fill=\"none\" stroke=\"black\" stroke-width=\"0.75\"" };
             s += &format!("<path d=\"{}\" {style}/>\n", d.trim_end());
         }
         s + "</svg>\n"
