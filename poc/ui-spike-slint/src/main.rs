@@ -35,12 +35,19 @@ type Ring = (Vec<Pt>, bool);
 // The document: an SVG and the shapes the toolpath code sees in it
 
 #[derive(Debug)]
-struct Doc { svg: String, size: Pt, name: String, design: Rc<Vec<Ring>>, shapes: Design }
+struct Doc { svg: String, size: Pt, name: String, design: Rc<Vec<Ring>>, shapes: Design,
+    /// Laser layer of each ring in `design`, when the rings follow the shapes and any shape is off layer 1.
+    layers: Option<Rc<Vec<u8>>> }
 impl Doc {
     /// After the shapes were edited: the SVG text the toolpath code reads and the rings the canvas draws follow them.
     /// During a drag: only the rings the canvas draws follow (writing the SVG text can wait for the end).
-    fn sync_view(&mut self) { self.design = Rc::new(self.shapes.to_subpaths()); }
-    fn sync(&mut self) { self.svg = self.shapes.to_svg(); self.design = Rc::new(self.shapes.to_subpaths()); }
+    fn sync_view(&mut self) {
+        self.design = Rc::new(self.shapes.to_subpaths());
+        self.layers = if self.shapes.shapes.iter().any(|s| s.layer > 0) { Some(Rc::new(self.shapes.shapes.iter().flat_map(|s| s.rings.iter().map(move |_| s.layer)).collect())) } else { None };
+    }
+    /// A freshly loaded file: the rings stay as the SVG reader made them, unless layers are in use (then they follow the shapes).
+    fn sync_view_if_layers(&mut self) { if self.shapes.shapes.iter().any(|s| s.layer > 0) { self.sync_view(); } }
+    fn sync(&mut self) { self.svg = self.shapes.to_svg(); self.sync_view(); }
 }
 
 fn star_doc() -> Doc {
@@ -60,7 +67,8 @@ fn load_doc(svg: &str, name: &str) -> Result<Doc, String> {
     let design = raw_subpaths(svg, &LaserVectorSettings { width_mm: size.0, height_mm: size.1, ..Default::default() }).map_err(|_| "Keine gültige SVG-Datei".to_string())?;
     if design.is_empty() { return Err("Keine Pfade gefunden. Text bitte in Pfade umwandeln.".into()); }
     let shapes = Design::from_svg(svg).map_err(|_| "Keine gültige SVG-Datei".to_string())?;
-    Ok(Doc { svg: svg.to_string(), size, name: name.to_string(), design: Rc::new(design), shapes })
+    let mut doc = Doc { svg: svg.to_string(), size, name: name.to_string(), design: Rc::new(design), shapes, layers: None };
+    doc.sync_view_if_layers(); Ok(doc)
 }
 
 /// Write the edited design as an SVG in millimetres (curves are saved as the fine polylines the editor works with).
@@ -323,10 +331,10 @@ fn show_edit(app: &App, ed: &Editor, msg: &str) {
 
 /// Everything the canvas shows: the design, the tool path (cuts, holding tabs, rapid moves) and the tool footprint.
 #[derive(Debug)]
-struct Scene { design: Rc<Vec<Ring>>, cuts: Vec<Seg>, tabs: Vec<Seg>, rapids: Vec<Seg>, tool_d: f64, size: Pt, mode: i32,
+struct Scene { design: Rc<Vec<Ring>>, layers: Option<Rc<Vec<u8>>>, colours: bool, cuts: Vec<Seg>, tabs: Vec<Seg>, rapids: Vec<Seg>, tool_d: f64, size: Pt, mode: i32,
     /// Laser preview: burns are drawn in the laser colour, an image shows as its burn bitmap placed on the canvas (mm rectangle).
     laser: bool, bitmap: Option<(Rc<tiny_skia::Pixmap>, BBox)> }
-impl Scene { fn empty(size: Pt) -> Self { Scene { design: Rc::new(vec![]), cuts: vec![], tabs: vec![], rapids: vec![], tool_d: 3.175, size, mode: 3, laser: false, bitmap: None } } }
+impl Scene { fn empty(size: Pt) -> Self { Scene { design: Rc::new(vec![]), layers: None, colours: false, cuts: vec![], tabs: vec![], rapids: vec![], tool_d: 3.175, size, mode: 3, laser: false, bitmap: None } } }
 
 /// Split the toolpath into cutting moves, tab stretches and rapid moves (all XY). Every depth pass repeats the same XY
 /// moves, so only the deepest pass is shown; inside it, a stretch where the tool rides above the pass depth is a
@@ -373,7 +381,7 @@ fn compute(doc: &Doc, f: &Form) -> Result<(Scene, f64), String> {
     if cuts.is_empty() && tabs.is_empty() {
         return Err(match f.mode { 2 => "Werkzeug ist größer als die Form: innen nicht fräsbar".into(), 3 => "Werkzeug ist größer als die Form: keine Tasche".into(), _ => "Kein Werkzeugweg erzeugt".into() });
     }
-    Ok((Scene { design: doc.design.clone(), cuts, tabs, rapids, tool_d: p.tool, size: doc.size, mode: f.mode, laser: false, bitmap: None }, tp["estimatedTime"].as_f64().unwrap_or(0.0)))
+    Ok((Scene { design: doc.design.clone(), layers: None, colours: false, cuts, tabs, rapids, tool_d: p.tool, size: doc.size, mode: f.mode, laser: false, bitmap: None }, tp["estimatedTime"].as_f64().unwrap_or(0.0)))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -474,7 +482,7 @@ fn compute_laser(doc: &Doc, img: Option<&(String, image::DynamicImage)>, f: &las
     };
     let mut s = Scene::empty(doc.size);
     s.laser = true; s.mode = 10; s.tool_d = 0.0; s.cuts = plan.cuts.clone(); s.rapids = plan.rapids.clone();
-    if f.mode != laser::IMAGE { s.design = doc.design.clone(); }
+    if f.mode != laser::IMAGE { s.design = doc.design.clone(); s.layers = doc.layers.clone(); s.colours = true; }
     if let Some(b) = &plan.bitmap { s.bitmap = Some((Rc::new(preview_pixmap(b)), b.rect)); }
     Ok((s, plan, p))
 }
@@ -505,21 +513,29 @@ fn draw(scene: &Scene, sel: &[(bool, Vec<Vec<Pt>>)], ov: &Overlay, w: u32, h: u3
     for j in -gy..=gy { let a = to((-gx as f64 * 10.0, j as f64 * 10.0)); let b = to((gx as f64 * 10.0, j as f64 * 10.0)); grid.move_to(a.0, a.1); grid.line_to(b.0, b.1); }
     let mut gp = Paint::default(); gp.set_color_rgba8(0xeb, 0xeb, 0xeb, 255); gp.anti_alias = false;
     if let Some(g) = grid.finish() { pm.stroke_path(&g, &gp, &Stroke { width: 1.0, ..Default::default() }, Transform::identity(), None); }
-    // the design: closed shapes filled light grey (holes stay empty), every outline in a darker grey
-    let mut fill = PathBuilder::new(); let mut line = PathBuilder::new();
-    for (pts, closed) in scene.design.iter() {
+    // the design: closed shapes filled light grey (holes stay empty), every outline in a darker grey;
+    // with laser layers in use, layers 2 and 3 are tinted red and blue
+    let tint: [([u8; 3], [u8; 3]); 3] = [([0xec, 0xec, 0xec], [0x8a, 0x8a, 0x8a]), ([0xf8, 0xdc, 0xd6], [0xd9, 0x38, 0x1e]), ([0xd9, 0xe4, 0xf8], [0x1f, 0x62, 0xe0])];
+    let coloured = scene.colours && scene.layers.is_some();
+    let mut fill: [PathBuilder; 3] = [PathBuilder::new(), PathBuilder::new(), PathBuilder::new()];
+    let mut line: [PathBuilder; 3] = [PathBuilder::new(), PathBuilder::new(), PathBuilder::new()];
+    for (n, (pts, closed)) in scene.design.iter().enumerate() {
         if pts.len() < 2 { continue; }
-        let b = if *closed && pts.len() >= 3 { &mut fill } else { &mut line };
+        let l = if coloured { scene.layers.as_ref().and_then(|v| v.get(n)).map_or(0, |&l| (l as usize).min(2)) } else { 0 };
+        let b = if *closed && pts.len() >= 3 { &mut fill[l] } else { &mut line[l] };
         let p0 = to(pts[0]); b.move_to(p0.0, p0.1);
         for q in &pts[1..] { let q = to(*q); b.line_to(q.0, q.1); }
         if *closed { b.close(); }
     }
-    let mut dp = Paint::default(); dp.set_color_rgba8(0xec, 0xec, 0xec, 255); dp.anti_alias = true;
-    let mut op = Paint::default(); op.set_color_rgba8(0x8a, 0x8a, 0x8a, 255); op.anti_alias = true;
-    for (path, filled) in [(fill.finish(), true), (line.finish(), false)] {
-        if let Some(path) = path {
-            if filled { pm.fill_path(&path, &dp, FillRule::EvenOdd, Transform::identity(), None); }
-            pm.stroke_path(&path, &op, &Stroke { width: 1.5 * px, ..Default::default() }, Transform::identity(), None);
+    for l in 0..3 {
+        let mut dp = Paint::default(); dp.set_color_rgba8(tint[l].0[0], tint[l].0[1], tint[l].0[2], 255); dp.anti_alias = true;
+        let mut op = Paint::default(); op.set_color_rgba8(tint[l].1[0], tint[l].1[1], tint[l].1[2], 255); op.anti_alias = true;
+        let (f, ln) = (std::mem::replace(&mut fill[l], PathBuilder::new()), std::mem::replace(&mut line[l], PathBuilder::new()));
+        for (path, filled) in [(f.finish(), true), (ln.finish(), false)] {
+            if let Some(path) = path {
+                if filled { pm.fill_path(&path, &dp, FillRule::EvenOdd, Transform::identity(), None); }
+                pm.stroke_path(&path, &op, &Stroke { width: 1.5 * px, ..Default::default() }, Transform::identity(), None);
+            }
         }
     }
     // the selection: translucent blue fill; the base shape (first selected) with a solid outline, the others dashed
@@ -812,7 +828,7 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
                 Err(e) => {
                     *plan.borrow_mut() = None; app.set_gcode_ready(false);
                     app.set_estimate("–".into()); app.set_segments("0".into()); app.set_error(e.into());
-                    let d = doc.borrow(); let mut s = Scene::empty(d.size); if !(app.get_machine() == 1 && app.get_l_mode() == laser::IMAGE) { s.design = d.design.clone(); } *scene.borrow_mut() = s;
+                    let d = doc.borrow(); let mut s = Scene::empty(d.size); if !(app.get_machine() == 1 && app.get_l_mode() == laser::IMAGE) { s.design = d.design.clone(); s.layers = d.layers.clone(); s.colours = app.get_machine() == 1; } *scene.borrow_mut() = s;
                 }
             }
             redraw();
@@ -827,7 +843,7 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
             show_layer(&app, &doc.borrow(), &ed.borrow());
             if push_layers(&app, &doc.borrow()) && app.get_machine() == 1 { refresh_laser(&app, &llast); }
             if app.get_valid() { generate(); } else {
-                let d = doc.borrow(); let mut s = Scene::empty(d.size); s.design = d.design.clone(); *scene.borrow_mut() = s; redraw();
+                let d = doc.borrow(); let mut s = Scene::empty(d.size); s.design = d.design.clone(); s.layers = d.layers.clone(); s.colours = app.get_machine() == 1; *scene.borrow_mut() = s; redraw();
             }
         })
     };
@@ -900,7 +916,7 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
                   d.sync_view();
                   if !*changed { *changed = true; }
                   // the old toolpath no longer fits: show the bare design while dragging
-                  let mut s = Scene::empty(d.size); s.design = d.design.clone(); *scene.borrow_mut() = s;
+                  let mut s = Scene::empty(d.size); s.design = d.design.clone(); s.layers = d.layers.clone(); s.colours = app.get_machine() == 1; *scene.borrow_mut() = s;
                   *guides.borrow_mut() = g;
                   drop(d); drop(e); drop(v); drop(dr); redraw();
               }
