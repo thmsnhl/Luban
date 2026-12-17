@@ -22,7 +22,7 @@ pub struct CncPathSettings {
     pub step_over: f64,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum PathType { Path, Outline, Pocket }
+pub enum PathType { Path, Outline, Inside, Pocket }
 impl Default for CncPathSettings {
     fn default() -> Self {
         Self { width_mm: 0.0, height_mm: 0.0, target_depth: 2.0, step_down: 0.5, safety_height: 1.0, stop_height: 80.0,
@@ -61,6 +61,7 @@ pub fn cnc_path_toolpath(svg: &str, s: &CncPathSettings) -> Result<Value, Error>
     match s.path_type {
         PathType::Outline => subpaths = outline_rings(&subpaths, s.tool_diameter / 2.0),
         PathType::Pocket => { let (p, c) = pocket_paths(&subpaths, s.tool_diameter / 2.0, s.step_over, s.height_mm); subpaths = p; contour_from = c; }
+        PathType::Inside => subpaths = inside_rings(&subpaths, s.tool_diameter / 2.0),
         PathType::Path => {}
     }
     let mut o = Out { data: vec![], x: 0.0, y: 0.0, z: s.stop_height, f: None };
@@ -131,6 +132,27 @@ pub fn outline_rings(subpaths: &[(Vec<(f64, f64)>, bool)], radius: f64) -> Vec<(
     let mut sol = Vec::new();
     co.execute(&mut sol, radius * SCALE).expect("offset");
     sol.into_iter().filter(|r| r.len() >= 3).map(|r| (r.iter().map(|p| (trunc3(p.x as f64 / SCALE), trunc3(p.y as f64 / SCALE))).collect(), true)).collect()
+}
+
+/// Tool path for cutting INSIDE the shapes: every closed shape is shrunk by the tool radius (Clipper 6, round joins, so
+/// concave corners become arcs as the real tool would leave them). Shapes are handled one by one: holes and nested
+/// shapes are not treated specially, and open paths have no inside and are skipped. A shape narrower than the tool
+/// yields no ring. NOT compared with the reference engine, which has no such mode; checked by geometry in
+/// `tests/cnc_inside.rs` instead.
+pub fn inside_rings(subpaths: &[(Vec<(f64, f64)>, bool)], radius: f64) -> Vec<(Vec<(f64, f64)>, bool)> {
+    use solidmesh_clipper::clipper6::{types::ip, ClipperOffset, EndType, JoinType};
+    const SCALE: f64 = 100000.0;
+    let mut out = vec![];
+    for (pts, closed) in subpaths {
+        if !*closed || pts.len() < 3 { continue; }
+        let mut co = ClipperOffset::new(2.0, 0.0025 * SCALE);
+        let path: Vec<_> = pts.iter().map(|p| ip((p.0 * SCALE).round() as i64, (p.1 * SCALE).round() as i64)).collect();
+        co.add_path(&path, JoinType::Round, EndType::ClosedPolygon);
+        let mut sol = Vec::new();
+        co.execute(&mut sol, -radius * SCALE).expect("offset");
+        out.extend(sol.into_iter().filter(|r| r.len() >= 3).map(|r| (r.iter().map(|p| (trunc3(p.x as f64 / SCALE), trunc3(p.y as f64 / SCALE))).collect::<Vec<_>>(), true)));
+    }
+    out
 }
 
 /// Pocket: inset the union of the closed subpaths by the tool radius (Clipper 6, mitre joins), then hatch it with

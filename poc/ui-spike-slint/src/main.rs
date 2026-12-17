@@ -14,7 +14,18 @@ impl slint::platform::Platform for Headless {
     fn create_window_adapter(&self) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> { Ok(self.window.clone()) }
 }
 
+/// The tool footprint (a wide stroke) is only drawn up to this many segments: about 10 ms per 1000 segments (200 ms at 20k, seconds at 200k). Past 20k the centre line drops to a 1 px hairline, which tiny-skia draws on a fast path.
+const SWATH_MAX: usize = 3_000;
 type Seg = ((f64, f64), (f64, f64));
+
+/// Everything the canvas shows: the design, the tool path and the tool footprint width.
+#[derive(Debug)]
+struct Scene { design: Vec<(Vec<(f64, f64)>, bool)>, segs: Vec<Seg>, tool_d: f64 }
+
+/// The design outline in output coordinates (mm, centred, Y up), as the toolpath code sees it.
+fn design_of(svg: &str) -> Vec<(Vec<(f64, f64)>, bool)> {
+    luban_toolpath_poc::raw_subpaths(svg, &luban_toolpath_poc::LaserVectorSettings { width_mm: 120.0, height_mm: 80.0, ..Default::default() }).unwrap_or_default()
+}
 
 fn star_svg() -> String {
     let star: Vec<String> = (0..10).map(|k| { let r = if k % 2 == 0 { 38.0 } else { 17.0 }; let a = std::f64::consts::PI * k as f64 / 5.0;
@@ -40,14 +51,14 @@ impl FieldErrs {
     }
 }
 
-/// Validate the form. mode: 0 = Pfad, 1 = Kontur, 2 = Tasche. The step-over only matters for a pocket,
+/// Validate the form. mode: 0 = Linie, 1 = Außen, 2 = Innen, 3 = Tasche. The step-over only matters for a pocket,
 /// where it may not exceed the tool diameter (that would leave uncut strips between the rows).
 fn validate(mode: i32, tool: &str, stepover: &str, depth: &str) -> Result<(f64, f64, f64), FieldErrs> {
     let mut e = FieldErrs::default();
-    // Pfad follows the line itself, so the tool diameter only matters for Kontur and Tasche.
+    // Linie follows the line itself, so the tool diameter only matters for Außen, Innen and Tasche.
     let t = if mode >= 1 { field(tool, 0.1, 25.0).map_err(|m| e.tool = Some(m)).ok() } else { Some(field(tool, 0.1, 25.0).unwrap_or(3.175)) };
     let d = field(depth, 0.05, 50.0).map_err(|m| e.depth = Some(m)).ok();
-    let so = if mode == 2 {
+    let so = if mode == 3 {
         match field(stepover, 0.05, 25.0) {
             Ok(v) if t.map_or(false, |t| v > t) => { e.stepover = Some("größer als der Werkzeugdurchmesser".into()); None }
             Ok(v) => Some(v),
@@ -57,13 +68,17 @@ fn validate(mode: i32, tool: &str, stepover: &str, depth: &str) -> Result<(f64, 
     match (t, so, d) { (Some(t), Some(so), Some(d)) if e.first().is_none() => Ok((t, so, d)), _ => Err(e) }
 }
 
-/// Run our CNC toolpath for the form values. Returns cutting segments and the time estimate in s.
-fn compute(svg: &str, mode: i32, tool: &str, stepover: &str, depth: &str) -> Result<(Vec<Seg>, f64), String> {
+/// Run our CNC toolpath for the form values. Returns the scene and the time estimate in s.
+fn compute(svg: &str, mode: i32, tool: &str, stepover: &str, depth: &str) -> Result<(Scene, f64), String> {
     let (tool, stepover, depth) = validate(mode, tool, stepover, depth).map_err(|e| e.first().unwrap_or_default())?;
-    let path_type = match mode { 0 => PathType::Path, 1 => PathType::Outline, _ => PathType::Pocket };
+    let path_type = match mode { 0 => PathType::Path, 1 => PathType::Outline, 2 => PathType::Inside, _ => PathType::Pocket };
     let s = CncPathSettings { width_mm: 120.0, height_mm: 80.0, target_depth: depth, step_down: 1.0, step_over: stepover, tool_diameter: tool, path_type, ..Default::default() };
     let tp = cnc_path_toolpath(svg, &s).map_err(|e| format!("{e:?}"))?;
-    Ok((cut_segments(&tp), tp["estimatedTime"].as_f64().unwrap_or(0.0)))
+    let segs = cut_segments(&tp);
+    if segs.is_empty() {
+        return Err(match mode { 2 => "Werkzeug ist größer als die Form: innen nicht fräsbar".into(), 3 => "Werkzeug ist größer als die Form: keine Tasche".into(), _ => "Kein Werkzeugweg erzeugt".into() });
+    }
+    Ok((Scene { design: design_of(svg), segs, tool_d: tool }, tp["estimatedTime"].as_f64().unwrap_or(0.0)))
 }
 
 type Last = std::cell::RefCell<[String; 3]>; // last valid tool, step-over, depth
@@ -83,7 +98,7 @@ fn refresh(app: &App, last: &Last) {
     {
         let mut l = last.borrow_mut();
         if mode >= 1 && e.tool.is_none() { l[0] = tool.clone(); }
-        if mode == 2 && e.stepover.is_none() && e.tool.is_none() { l[1] = stepover.clone(); }
+        if mode == 3 && e.stepover.is_none() && e.tool.is_none() { l[1] = stepover.clone(); }
         if e.depth.is_none() { l[2] = depth.clone(); }
     }
     app.set_tool_bad(e.tool.is_some()); app.set_stepover_bad(e.stepover.is_some()); app.set_depth_bad(e.depth.is_some());
@@ -95,33 +110,58 @@ fn refresh(app: &App, last: &Last) {
 fn cut_segments(tp: &Value) -> Vec<Seg> {
     let (mut x, mut y) = (0.0, 0.0);
     let mut out = vec![];
+    // every depth pass repeats the same XY moves; the preview shows each one once
+    let mut seen = std::collections::HashSet::new();
+    let key = |a: (f64, f64), b: (f64, f64)| ((a.0 * 1e4).round() as i64, (a.1 * 1e4).round() as i64, (b.0 * 1e4).round() as i64, (b.1 * 1e4).round() as i64);
     for c in tp["data"].as_array().unwrap() {
         if c.get("G").is_none() { continue; }
         let nx = c.get("X").and_then(|v| v.as_f64()).unwrap_or(x);
         let ny = c.get("Y").and_then(|v| v.as_f64()).unwrap_or(y);
-        if c["G"] == 1 && c.get("Z").is_none() && (nx != x || ny != y) { out.push(((x, y), (nx, ny))); }
+        if c["G"] == 1 && c.get("Z").is_none() && (nx != x || ny != y) && seen.insert(key((x, y), (nx, ny))) { out.push(((x, y), (nx, ny))); }
         x = nx; y = ny;
     }
     out
 }
 
-fn draw(segs: &[((f64, f64), (f64, f64))], w: u32, h: u32, zoom: f64, pan: (f64, f64)) -> tiny_skia::Pixmap {
+fn draw(scene: &Scene, w: u32, h: u32, zoom: f64, pan: (f64, f64)) -> tiny_skia::Pixmap {
     use tiny_skia::*;
     let mut pm = Pixmap::new(w, h).unwrap();
     pm.fill(Color::from_rgba8(0xfa, 0xfa, 0xfa, 255));
-    // grid every 10 mm
-    let base = (w as f64 / 130.0).min(h as f64 / 90.0) * zoom;
+    let base = (w as f64 / 130.0).min(h as f64 / 90.0) * zoom; // pixels per mm
     let to = |p: (f64, f64)| ((w as f64 / 2.0 + pan.0 + p.0 * base) as f32, (h as f64 / 2.0 + pan.1 - p.1 * base) as f32);
+    // grid every 10 mm
     let mut grid = PathBuilder::new();
     for i in -7..=7 { let a = to((i as f64 * 10.0, -50.0)); let b = to((i as f64 * 10.0, 50.0)); grid.move_to(a.0, a.1); grid.line_to(b.0, b.1); }
     for j in -5..=5 { let a = to((-70.0, j as f64 * 10.0)); let b = to((70.0, j as f64 * 10.0)); grid.move_to(a.0, a.1); grid.line_to(b.0, b.1); }
     let mut gp = Paint::default(); gp.set_color_rgba8(0xeb, 0xeb, 0xeb, 255); gp.anti_alias = false;
     pm.stroke_path(&grid.finish().unwrap(), &gp, &Stroke { width: 1.0, ..Default::default() }, Transform::identity(), None);
+    // the design: closed shapes filled light grey, every outline in a darker grey
+    let mut fill = PathBuilder::new(); let mut line = PathBuilder::new();
+    for (pts, closed) in &scene.design {
+        if pts.len() < 2 { continue; }
+        let b = if *closed && pts.len() >= 3 { &mut fill } else { &mut line };
+        let p0 = to(pts[0]); b.move_to(p0.0, p0.1);
+        for q in &pts[1..] { let q = to(*q); b.line_to(q.0, q.1); }
+        if *closed { b.close(); }
+    }
+    let mut dp = Paint::default(); dp.set_color_rgba8(0xec, 0xec, 0xec, 255); dp.anti_alias = true;
+    let mut op = Paint::default(); op.set_color_rgba8(0x8a, 0x8a, 0x8a, 255); op.anti_alias = true;
+    for (path, filled) in [(fill.finish(), true), (line.finish(), false)] {
+        if let Some(path) = path {
+            if filled { pm.fill_path(&path, &dp, FillRule::EvenOdd, Transform::identity(), None); }
+            pm.stroke_path(&path, &op, &Stroke { width: 1.5, ..Default::default() }, Transform::identity(), None);
+        }
+    }
+    // the tool path: first the footprint of the tool (one translucent band as wide as the tool), then the centre line
     let mut pb = PathBuilder::new();
-    for (a, b) in segs { let (p, q) = (to(*a), to(*b)); pb.move_to(p.0, p.1); pb.line_to(q.0, q.1); }
+    for (a, b) in &scene.segs { let (p, q) = (to(*a), to(*b)); pb.move_to(p.0, p.1); pb.line_to(q.0, q.1); }
     if let Some(path) = pb.finish() {
-        let mut p = Paint::default(); p.set_color_rgba8(0x0a, 0x0a, 0x0a, 255); p.anti_alias = true;
-        pm.stroke_path(&path, &p, &Stroke { width: 1.0, ..Default::default() }, Transform::identity(), None);
+        if scene.segs.len() <= SWATH_MAX {
+            let mut swath = Paint::default(); swath.set_color_rgba8(0x1f, 0x62, 0xe0, 46); swath.anti_alias = true;
+            pm.stroke_path(&path, &swath, &Stroke { width: (scene.tool_d * base) as f32, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() }, Transform::identity(), None);
+        }
+        let mut p = Paint::default(); p.set_color_rgba8(0x1f, 0x62, 0xe0, 255); p.anti_alias = true;
+        pm.stroke_path(&path, &p, &Stroke { width: if scene.segs.len() > 20_000 { 1.0 } else { 1.5 }, ..Default::default() }, Transform::identity(), None);
     }
     pm
 }
@@ -139,23 +179,23 @@ fn main() {
 
     // toolpath from our crate: a concave star, with the tool, step-over and depth taken from the form fields
     let svg = star_svg();
+    if let Some(m) = std::env::args().find_map(|a| a.strip_prefix("--mode=").and_then(|v| v.parse::<i32>().ok())) { app.set_mode(m); } // headless screenshots of every mode
     let t = Instant::now();
-    let (segs, est) = compute(&svg, app.get_mode(), &app.get_tool(), &app.get_stepover(), &app.get_depth()).unwrap();
+    let (scene, est) = compute(&svg, app.get_mode(), &app.get_tool(), &app.get_stepover(), &app.get_depth()).unwrap();
     let toolpath_ms = t.elapsed().as_secs_f64() * 1000.0;
     app.set_estimate(format!("{:.0} s", est).into());
-    app.set_segments(format!("{}", segs.len()).into());
+    app.set_segments(format!("{}", scene.segs.len()).into());
 
     let (cw, ch) = (888u32, 696u32);
     let t = Instant::now();
-    let pm = draw(&segs, cw, ch, 1.0, (0.0, 0.0));
+    let pm = draw(&scene, cw, ch, 1.0, (0.0, 0.0));
     let draw_ms = t.elapsed().as_secs_f64() * 1000.0;
     let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(cw, ch);
     buf.make_mut_bytes().copy_from_slice(pm.data());
     app.set_preview(slint::Image::from_rgba8_premultiplied(buf));
 
-    if !headless { return interactive(app, segs, svg); }
+    if !headless { return interactive(app, scene, svg); }
     if std::env::args().any(|a| a == "--bad") { app.set_tool("abc".into()); }
-    if std::env::args().any(|a| a == "--pfad") { app.set_mode(0); }
     refresh(&app, &Last::new([String::new(), String::new(), String::new()]));
     // render the whole window
     let mut frame = vec![Rgb565Pixel::default(); 0]; let _ = &mut frame;
@@ -169,22 +209,24 @@ fn main() {
 
     // stress: canvas with many segments (pan/zoom re-draw cost)
     let big: Vec<_> = (0..200_000).map(|i| { let a = i as f64 * 0.001; ((a.cos() * 50.0, a.sin() * 30.0), ((a + 0.001).cos() * 50.0 + (i % 7) as f64 * 0.1, (a + 0.001).sin() * 30.0)) }).collect();
-    let t = Instant::now(); let _ = draw(&big, cw, ch, 1.0, (0.0, 0.0)); let big_ms = t.elapsed().as_secs_f64() * 1000.0;
-    println!("toolpath {toolpath_ms:.1} ms, {} segments; draw {draw_ms:.1} ms; ui render {ui_ms:.1} ms; 200k segments {big_ms:.1} ms", segs.len());
+    let mid: Vec<_> = big.iter().take(3_000).cloned().collect();
+    let mid = Scene { design: vec![], segs: mid, tool_d: 3.175 }; let t = Instant::now(); let _ = draw(&mid, cw, ch, 1.0, (0.0, 0.0)); let mid_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let t = Instant::now(); let big = Scene { design: vec![], segs: big, tool_d: 3.175 }; let _ = draw(&big, cw, ch, 1.0, (0.0, 0.0)); let big_ms = t.elapsed().as_secs_f64() * 1000.0;
+    println!("toolpath {toolpath_ms:.1} ms, {} segments; draw {draw_ms:.1} ms; ui render {ui_ms:.1} ms; 3k segments with tool footprint {mid_ms:.1} ms; 200k segments {big_ms:.1} ms", scene.segs.len());
 }
 
 /// Windowed mode (macOS/Windows/Linux desktop): scroll to zoom around the pointer, drag to pan, menu bar, focus ring on the button.
-fn interactive(app: App, segs: Vec<Seg>, svg: String) {
+fn interactive(app: App, scene: Scene, svg: String) {
     use std::cell::RefCell;
     struct View { zoom: f64, pan: (f64, f64), size: (u32, u32), scale: f64 }
     let view = Rc::new(RefCell::new(View { zoom: 1.0, pan: (0.0, 0.0), size: (888, 696), scale: app.window().scale_factor() as f64 }));
-    let segs = Rc::new(RefCell::new(segs));
+    let scene = Rc::new(RefCell::new(scene));
     let weak = app.as_weak();
     let redraw = {
-        let (view, segs, weak) = (view.clone(), segs.clone(), weak.clone());
+        let (view, scene, weak) = (view.clone(), scene.clone(), weak.clone());
         Rc::new(move || {
             let v = view.borrow(); let t = Instant::now();
-            let pm = draw(&segs.borrow(), v.size.0.max(1), v.size.1.max(1), v.zoom, v.pan);
+            let pm = draw(&scene.borrow(), v.size.0.max(1), v.size.1.max(1), v.zoom, v.pan);
             let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(pm.width(), pm.height());
             buf.make_mut_bytes().copy_from_slice(pm.data());
             if let Some(app) = weak.upgrade() { app.set_preview(slint::Image::from_rgba8_premultiplied(buf)); app.set_draw_time(format!("{:.1} ms", t.elapsed().as_secs_f64() * 1000.0).into()); }
@@ -208,13 +250,13 @@ fn interactive(app: App, segs: Vec<Seg>, svg: String) {
     { let (w, last) = (weak.clone(), last.clone()); app.on_reset_tool(move || { if let Some(a) = w.upgrade() { a.set_tool(last.borrow()[0].clone().into()); } }); }
     { let (w, last) = (weak.clone(), last.clone()); app.on_reset_stepover(move || { if let Some(a) = w.upgrade() { let v = restore_stepover(&last.borrow()[1], &a.get_tool()); a.set_stepover(v.into()); } }); }
     { let (w, last) = (weak.clone(), last.clone()); app.on_reset_depth(move || { if let Some(a) = w.upgrade() { a.set_depth(last.borrow()[2].clone().into()); } }); }
-    { let (segs, redraw, weak) = (segs.clone(), redraw.clone(), weak.clone());
+    { let (scene, redraw, weak) = (scene.clone(), redraw.clone(), weak.clone());
       app.on_generate(move || {
           let Some(app) = weak.upgrade() else { return };
           if !app.get_valid() { return; }
           match compute(&svg, app.get_mode(), &app.get_tool(), &app.get_stepover(), &app.get_depth()) {
-              Ok((new, est)) => { app.set_error("".into()); app.set_estimate(format!("{:.0} s", est).into()); app.set_segments(format!("{}", new.len()).into()); *segs.borrow_mut() = new; redraw(); }
-              Err(e) => { app.set_estimate("–".into()); app.set_segments("0".into()); app.set_error(e.into()); segs.borrow_mut().clear(); redraw(); }
+              Ok((new, est)) => { app.set_error("".into()); app.set_estimate(format!("{:.0} s", est).into()); app.set_segments(format!("{}", new.segs.len()).into()); *scene.borrow_mut() = new; redraw(); }
+              Err(e) => { app.set_estimate("–".into()); app.set_segments("0".into()); app.set_error(e.into()); scene.borrow_mut().segs.clear(); redraw(); }
           }
       }); }
     redraw();
@@ -225,35 +267,63 @@ fn interactive(app: App, segs: Vec<Seg>, svg: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    const POCKET: i32 = 3;
+    const INSIDE: i32 = 2;
+    const OUTSIDE: i32 = 1;
+    const LINE: i32 = 0;
+    fn rect_svg(w: f64, h: f64) -> String {
+        format!("<svg xmlns='http://www.w3.org/2000/svg' width='120' height='80' viewBox='0 0 120 80'><rect x='{}' y='{}' width='{w}' height='{h}' fill='none' stroke='black'/></svg>", 60.0 - w / 2.0, 40.0 - h / 2.0)
+    }
     #[test]
     fn form_values_drive_the_toolpath() {
         let svg = star_svg();
-        let (base, t0) = compute(&svg, 2, "3.175", "1.0", "2.0").unwrap();
-        let (wide, _) = compute(&svg, 2, "3.175", "2.0", "2.0").unwrap();
-        let (shallow, t1) = compute(&svg, 2, "3,175", "1.0", "1.0").unwrap();
-        let (outline, _) = compute(&svg, 1, "3.175", "1.0", "2.0").unwrap();
-        assert!(wide.len() < base.len(), "larger step-over means fewer rows");
-        assert_eq!(base.len(), 2 * shallow.len(), "2 mm depth at 1 mm step-down is two passes");
-        assert!(t1 < t0);
-        assert!(!outline.is_empty() && outline.len() != base.len(), "outline and pocket are different toolpaths");
+        let (base, t0) = compute(&svg, POCKET, "3.175", "1.0", "2.0").unwrap();
+        let (wide, _) = compute(&svg, POCKET, "3.175", "2.0", "2.0").unwrap();
+        let (shallow, t1) = compute(&svg, POCKET, "3,175", "1.0", "1.0").unwrap();
+        assert!(wide.segs.len() < base.segs.len(), "larger step-over means fewer rows");
+        assert_eq!(base.segs.len(), shallow.segs.len(), "depth passes repeat the same XY moves, which the preview shows once");
+        assert!(t1 < t0, "deeper means more passes and more time");
+        assert_eq!(base.tool_d, 3.175);
+    }
+    #[test]
+    fn every_mode_makes_a_different_path() {
+        let svg = star_svg();
+        let n = |m| compute(&svg, m, "3.175", "1.0", "1.0").unwrap().0.segs.len();
+        let counts = [n(LINE), n(OUTSIDE), n(INSIDE), n(POCKET)];
+        for i in 0..4 { for j in i + 1..4 { assert_ne!(counts[i], counts[j], "modes {i} and {j} gave the same count: {counts:?}"); } }
+    }
+    #[test]
+    fn inside_stays_inside_and_outside_stays_outside_the_design() {
+        let svg = rect_svg(80.0, 40.0);
+        let max_x = |m| compute(&svg, m, "3.175", "1.0", "1.0").unwrap().0.segs.iter().flat_map(|s| [s.0 .0, s.1 .0]).fold(f64::MIN, f64::max);
+        assert!((max_x(LINE) - 40.0).abs() < 0.01);
+        assert!((max_x(OUTSIDE) - (40.0 + 1.5875)).abs() < 0.01);
+        assert!((max_x(INSIDE) - (40.0 - 1.5875)).abs() < 0.01);
+    }
+    #[test]
+    fn a_tool_that_does_not_fit_is_reported() {
+        let svg = rect_svg(6.0, 6.0);
+        assert!(compute(&svg, INSIDE, "8", "1", "1").unwrap_err().contains("größer als die Form"));
+        assert!(compute(&svg, OUTSIDE, "8", "1", "1").is_ok(), "outside always has room");
     }
     #[test]
     fn bad_input_is_reported() {
         let svg = star_svg();
-        assert!(compute(&svg, 2, "abc", "1", "1").is_err());
-        assert!(compute(&svg, 2, "3", "0", "1").is_err());
-        assert!(compute(&svg, 2, "3", "1", "-1").is_err());
-        assert!(compute(&svg, 2, "3", "4", "1").is_err(), "step-over above the tool diameter leaves uncut strips");
-        assert!(compute(&svg, 2, "", "1", "1").is_err());
-        assert!(compute(&svg, 2, "3", "1", "1e9").is_err());
-        assert!(compute(&svg, 2, "NaN", "1", "1").is_err());
-        // the step-over is ignored outside pocket mode
-        assert!(compute(&svg, 1, "3", "abc", "1").is_ok());
-        // Pfad follows the line itself: tool and step-over are ignored
-        assert!(compute(&svg, 0, "abc", "abc", "1").is_ok());
+        assert!(compute(&svg, POCKET, "abc", "1", "1").is_err());
+        assert!(compute(&svg, POCKET, "3", "0", "1").is_err());
+        assert!(compute(&svg, POCKET, "3", "1", "-1").is_err());
+        assert!(compute(&svg, POCKET, "3", "4", "1").is_err(), "step-over above the tool diameter leaves uncut strips");
+        assert!(compute(&svg, POCKET, "", "1", "1").is_err());
+        assert!(compute(&svg, POCKET, "3", "1", "1e9").is_err());
+        assert!(compute(&svg, POCKET, "NaN", "1", "1").is_err());
+        // the step-over only matters for a pocket
+        assert!(compute(&svg, OUTSIDE, "3", "abc", "1").is_ok());
+        assert!(compute(&svg, INSIDE, "3", "abc", "1").is_ok());
+        // Linie follows the line itself: tool and step-over are ignored
+        assert!(compute(&svg, LINE, "abc", "abc", "1").is_ok());
         assert_eq!(restore_stepover("3", "2"), "2");
         assert_eq!(restore_stepover("1.0", "3.175"), "1.0");
-        let e = validate(2, "x", "4", "1").unwrap_err();
+        let e = validate(POCKET, "x", "4", "1").unwrap_err();
         assert!(e.tool.is_some() && e.depth.is_none());
     }
 }
