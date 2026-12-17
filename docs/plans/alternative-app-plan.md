@@ -335,3 +335,5 @@ The build needed a lockfile pin: Slint 1.19 requires rustc 1.95 and `parlance` 1
 | 10 Idle CPU | pass (Activity Monitor: 0.0 % CPU, 6 threads) |
 
 Redraw time (software canvas, tiny-skia): 0.8 ms zoomed out, 1.4 ms at maximum zoom, 85 segments. The label was empty at startup (fixed). Canvas was drawn at 1x on a Retina display; the next commit draws at the window scale factor.
+
+**Follow-up on macOS (owner-tested).** Resize and the Generate button (click, Space, Return) work after the fixes. The button recomputes the toolpath from the form; invalid values disable it and mark the field; each broken field has a reset to its last valid value; fields a mode does not use are hidden and not validated. All of this works on macOS 27.2.1. Still untested: the emoji picker, Japanese input (IME) and VoiceOver. Toolkit status: Slint holds up for the shell on macOS; the toolpath canvas stays a CPU-drawn image (0.8 to 1.4 ms for 85 segments).
