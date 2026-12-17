@@ -350,3 +350,49 @@ Redraw time (software canvas, tiny-skia): 0.8 ms zoomed out, 1.4 ms at maximum z
 - Not done: tabs in Tasche, direction in Tasche, ramped entry, and the first real cut with tabs must be a supervised test on scrap.
 
 **Fixes after the owner's first test of the second round.** (1) A field could not be typed into once it was empty: the text input collapsed to zero width. Every field now has a minimum width and the whole box focuses it; an empty "Stege" field means no tabs. (2) *Tasche* ran its rows straight over holes and islands, as the reference engine does: it ignores the inner outlines of a shape. The UI now uses `islands: true`, which shrinks the region with nesting-aware offsets (holes grow by the tool radius) and hatches around them. Reference mode stays the default in the crate, so the oracle tests are unchanged. Checked on a plate with a rectangular and a round hole (no cut point inside the keep-out zone, rows split on both sides of the hole).
+
+## 20. Form builder: combine and cut shapes in place (planned, not started)
+
+Wish (owner): a shape editor like Shaper Studio's, to combine SVG shapes or cut one out of another for quick fixes without leaving the app.
+
+**Feasible.** The Clipper library we already use for offsets and pockets also does the four boolean operations (union, intersection, difference, XOR; `ClipType` in `solidmesh-clipper`, the top-level API has `union` and `intersect`, the Clipper 6 module the rest). It runs on integer coordinates, so the precision is whatever scale we pick (the offset code already uses 100 000 units per mm).
+
+**What it covers (v1 of the editor)**
+
+| Part | Plan |
+| --- | --- |
+| Operations | Vereinigen (union), Abziehen (first selected minus the others), Schneiden (intersection), Ausschließen (XOR) |
+| Selection | click a shape (hit test against the polygon, even-odd), Shift for several, rubber band; selected shapes get a highlight and handles |
+| Primitives | rectangle, circle/ellipse, polygon, slot (rounded rectangle) for mounting holes and cut-outs |
+| Transform | move, scale, rotate, mirror with handles and numeric fields in mm; snapping to the 10 mm grid and to other shapes' corners |
+| Undo/redo | a stack of snapshots of the shape list (shapes are small) |
+| Save | write the edited design back as SVG (paths only), so it can be reopened here or elsewhere |
+
+**Design decisions**
+- A `Design` (list of shapes, each a set of rings with the even-odd rule) replaces the SVG text as what the toolpath code receives. The CNC code already works on flattened rings, so the toolpath side only needs an adapter. The holes logic added for Innen and Tasche already treats nesting depth as hole/outer, which is exactly what boolean results look like.
+- Curves are flattened (0.01 mm tolerance) when a shape takes part in an operation; untouched shapes keep their original path. After an operation a circle is a polygon with many corners. The G-code is a polyline either way, so this does not change the cut; it only makes the saved SVG larger. Refitting curves is not planned.
+- Open paths cannot take part in an operation (no inside). The editor refuses them with a message and offers "Pfad schließen".
+- Text is not supported (no font data); it has to be converted to paths in the drawing program first, same as for import today.
+
+**Tests planned** (no machine needed)
+- Area identities on random polygons: area(A ∪ B) = area(A) + area(B) − area(A ∩ B); area(A − B) + area(A ∩ B) = area(A); XOR = union − intersection.
+- Operations on shapes with holes and on touching or identical shapes (the usual Clipper edge cases); the result must feed the existing Innen/Tasche code and leave its holes standing.
+- Undo/redo returns the exact earlier design; saving and reloading gives the same rings.
+
+**Steps**
+1. Rust crate: `Design`, the four operations, primitives, transforms, SVG writer, with the tests above (no UI). Size: medium.
+2. UI: selection and hit testing on the canvas, operation buttons, undo/redo. Size: large (the canvas is a custom drawing, so selection, handles and cursor feedback are ours to build).
+3. UI: primitives, transform handles, numeric fields, snapping. Size: large.
+4. Save as SVG, polish, a first pass with the owner's real files. Size: small.
+
+**Risks**
+- Hit testing and handles on a custom canvas are the bulk of the work, not the geometry.
+- Boolean results on nearly touching shapes can leave tiny slivers; a cleanup step (drop rings below a minimum area, 0.01 mm²) is needed and must be visible to the user.
+- Stroke-only SVGs: the toolpath code treats every closed path as a shape. An editor needs to say so clearly, because in a drawing program an outline and a filled shape are different things.
+
+**Open questions for the owner**
+- Which operations do you use most (my guess: Abziehen for holes and slots, Vereinigen for joining parts)?
+- Is saving back to SVG enough, or do you also need DXF?
+- Is a rounded-rectangle/slot primitive enough for cut-outs, or do you want free drawing with the pen too?
+
+Order: after the laser mode, or before it. The owner decides; the CNC view is in good shape to build the editor on.
