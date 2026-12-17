@@ -106,6 +106,22 @@ Follows the SVG outline at depth, in passes. `oracle/run_oracle_cnc.py <LunarTPP
   them), `anchor`, rotary and relief carving.
 * Time (all CNC cases): `1.0017 x feed time + 0.1011 s per rapid + 0.6058 s`, max error 4.2% over 54 jobs.
 
+## G-code text stage (`src/gcode.rs`, `tests/gcode_oracle.rs`)
+
+Toolpath JSON to G-code text: line formatting, laser multi-pass, GRBL flavour and the file header. It is a port of Luban's own
+`GcodeGenerator.js` and of the header block in `generateGcode.js`, so the reference is Luban's JavaScript, which
+`oracle/gcode/gen.py <luban-repo> ` runs (node) on the toolpaths of the other 100 oracle files.
+
+* **72/72 jobs byte-identical** (laser vector, raster, CNC; Marlin and GRBL; multi-pass 1 and 3; initial height offset; position offsets; with and
+  without fixed power). A second test compares `toFixed(2)` and number printing with real JavaScript on 22 tricky values
+  (ties like 0.125, `-0`, `1e-7`).
+* JavaScript behaviours kept on purpose: X/Y/Z/B are printed with `toFixed(2)` (so the G-code has 0.01 mm resolution although the toolpath has
+  0.001 mm); other words print as JS numbers; a comment is appended without a space.
+* Not covered: several toolpaths in one file (Luban inserts extra `;Header Start` blocks), the 2 W laser standby lines, the crosshair
+  `M2003/M2004` lines, thumbnail generation, and the machine-side upload. The header's last three lines (Luban version, date, empty line) are
+  caller-supplied.
+* Not a physical check: this proves the text equals what Luban would write for the same toolpath, not that a machine accepts it.
+
 ## Licence
 
 AGPL-3.0-or-later. The reference outputs in `oracle/cases/*.expected.json` were produced by Snapmaker's

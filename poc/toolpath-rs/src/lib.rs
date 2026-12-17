@@ -15,6 +15,7 @@
 //! Not implemented yet: fill mode, raster modes, multi-pass, rotation, path optimisation.
 
 pub mod cnc;
+pub mod gcode;
 pub mod raster;
 use kurbo::{BezPath, PathEl, Point};
 use serde_json::{json, Map, Value};

@@ -284,3 +284,11 @@ Code: `poc/toolpath-rs/src/cnc.rs`, test `tests/cnc_oracle.rs`.
 3. **Blind check:** 5/5 outlines and 4/5 pockets identical on random regular polygons (the fifth was fixed by computing the hatch from the untruncated inset). One reference habit remains unexplained (a repeated axis word) and one 2 micrometre row-end deviation.
 4. **Reference habits worth knowing:** holes in a pocket are ignored; the hatch grid is tied to the canvas, not to the shape; a pocket plunges and lifts for every row and every contour edge, which is slow on a real machine. A cleaner implementation can improve on this once the output is trusted (continuous rows, helical entry, ramping), but that changes the output and needs its own verification.
 5. **Still open for CNC:** tabs, V-bit and ball-nose tools, curves (circle = coarse 16-gon in the reference), anchor options, rotary and relief carving. Safety remains unchanged: the first real cut must be an attended scrap test.
+
+
+## 18. Phase 2 PoC results: G-code text stage (2026-12-17)
+
+1. The last stage between toolpath and file is small, deterministic JavaScript. It is ported to Rust (`poc/toolpath-rs/src/gcode.rs`) and is **byte-identical to Luban's own code on 72 jobs**, including GRBL, multi-pass, offsets and the header.
+2. Together with sections 14 to 17 this gives a complete **SVG/image -> toolpath -> G-code** path in Rust for laser vector, laser bw/greyscale raster and CNC path/outline/pocket, each checked against the reference. The whole chain still has no machine verification.
+3. Gaps before a usable job pipeline: halftone and dot-mode raster, tabs and other tools for CNC, multi-toolpath files, thumbnails, curve flattening parity, G-code analysis/preview, and the machine connection (SACP over Wi-Fi/serial).
+4. Next verification that matters most: export 10 to 15 real jobs from Luban on the owner's Mac and diff our full output against them, then a supervised first burn/cut on scrap.
