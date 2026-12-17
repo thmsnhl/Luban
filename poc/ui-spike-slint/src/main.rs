@@ -359,6 +359,17 @@ fn show_layer(app: &App, doc: &Doc, ed: &Editor) {
     app.set_sel_layer(l);
 }
 
+/// The layer list on the left: one row per shape; only touched when something in it changed.
+fn set_rows(app: &App, d: &Doc, e: &Editor, cache: &RefCell<Vec<(String, String, bool, i32)>>) {
+    let rows: Vec<(String, String, bool, i32)> = d.shapes.shapes.iter().enumerate().map(|(i, sh)| (format!("Form {}", i + 1),
+        if !sh.closed { "Linie".to_string() } else if sh.rings.len() > 1 { format!("Fläche mit {} {}", sh.rings.len() - 1, if sh.rings.len() == 2 { "Loch" } else { "Löchern" }) } else { "Fläche".to_string() },
+        e.sel.contains(&i), sh.layer as i32)).collect();
+    if *cache.borrow() == rows { return; }
+    let model: Vec<ShapeRow> = rows.iter().map(|(n, dt, sl, l)| ShapeRow { name: n.as_str().into(), detail: dt.as_str().into(), selected: *sl, layer: *l }).collect();
+    app.set_shape_rows(slint::ModelRc::new(slint::VecModel::from(model)));
+    *cache.borrow_mut() = rows;
+}
+
 fn show_edit(app: &App, ed: &Editor, msg: &str) {
     let n = ed.sel.len();
     let text = if !msg.is_empty() { msg.to_string() } else { match n {
@@ -772,6 +783,7 @@ fn main() {
     } else { compute(&doc, &read_form(&app)).unwrap() };
     let toolpath_ms = t.elapsed().as_secs_f64() * 1000.0;
     show(&app, &scene, est);
+    set_rows(&app, &doc, &ed, &RefCell::new(vec![]));
 
     let (cw, ch) = (888u32, 696u32);
     let t = Instant::now();
@@ -902,11 +914,13 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
     let weak = app.as_weak();
     let back: Rc<RefCell<Option<Backdrop>>> = Rc::new(RefCell::new(None));
     let gscene: Rc<RefCell<Option<Scene>>> = Rc::new(RefCell::new(None));
+    let rows_cache: Rc<RefCell<Vec<(String, String, bool, i32)>>> = Rc::new(RefCell::new(vec![]));
     let redraw = {
-        let (view, scene, weak, doc, ed, guides, back, gscene, drag) = (view.clone(), scene.clone(), weak.clone(), doc.clone(), ed.clone(), guides.clone(), back.clone(), gscene.clone(), drag.clone());
+        let (view, scene, weak, doc, ed, guides, back, gscene, drag, rows_cache) = (view.clone(), scene.clone(), weak.clone(), doc.clone(), ed.clone(), guides.clone(), back.clone(), gscene.clone(), drag.clone(), rows_cache.clone());
         Rc::new(move || {
             let v = view.borrow(); let t = Instant::now();
             let Some(app) = weak.upgrade() else { return };
+            set_rows(&app, &doc.borrow(), &ed.borrow(), &rows_cache);
             let gv = gscene.borrow().is_some();
             let sel = if gv { vec![] } else { selection_rings(&doc.borrow(), &ed.borrow().sel) };
             let ov = if gv { Overlay::default() } else { Overlay { handles: sel_bbox(&doc.borrow().shapes, &ed.borrow().sel), guides: guides.borrow().clone(), band: match &*drag.borrow() { Drag::Band { start, cur, .. } => Some((start.0.min(cur.0), start.1.min(cur.1), start.0.max(cur.0), start.1.max(cur.1))), _ => None } } };
@@ -1142,6 +1156,17 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
       app.on_align(move |k| {
           let Some(app) = weak.upgrade() else { return };
           if align_selected(&mut doc.borrow_mut(), &mut ed.borrow_mut(), k) { show_edit(&app, &ed.borrow(), "Ausgerichtet"); after(); }
+      }); }
+    // a click in the layer list selects that shape (Shift/Ctrl/Cmd adds or removes it)
+    { let (doc, ed, redraw, weak) = (doc.clone(), ed.clone(), redraw.clone(), weak.clone());
+      app.on_pick_shape(move |i, additive| {
+          let Some(app) = weak.upgrade() else { return };
+          { let d = doc.borrow(); let mut e = ed.borrow_mut(); let i = i as usize;
+            if i < d.shapes.shapes.len() {
+                if additive { if let Some(k) = e.sel.iter().position(|&j| j == i) { e.sel.remove(k); } else { e.sel.push(i); } } else { e.sel = vec![i]; }
+            }
+            show_edit(&app, &e, ""); show_layer(&app, &d, &e); }
+          redraw();
       }); }
     // Esc: abandon a drag in progress and put the shapes back as they were
     { let (doc, drag, guides, after, w) = (doc.clone(), drag.clone(), guides.clone(), after_edit.clone(), weak.clone());
@@ -1415,8 +1440,9 @@ fn simulate(app: &App, window: &Rc<MinimalSoftwareWindow>, view: &Rc<RefCell<Vie
     use slint::LogicalPosition;
     let _ = drag;
     app.set_snap(false);
-    view.borrow_mut().size = (888, 656); // the canvas card on screen (what the canvas-size callback reports in a real window)
-    let (ox, oy) = (24.0f32, 120.0f32);    // top left of the canvas card in the window
+    { let mut px = vec![slint::platform::software_renderer::PremultipliedRgbaColor::default(); 1280 * 800]; window.draw_if_needed(|r| { r.render(&mut px, 1280); }); }
+    view.borrow_mut().size = (app.get_canvas_w().round() as u32, app.get_canvas_h().round() as u32); // the canvas on screen (what the canvas-size callback reports in a real window)
+    let (ox, oy) = (app.get_canvas_ox(), app.get_canvas_oy());    // top left of the canvas in the window
     let at = |mm: Pt| { let v = view.borrow(); let d = doc.borrow(); let xf = Xf { w: v.size.0 as f64, h: v.size.1 as f64, base: fit(d.size, v.size.0, v.size.1) * v.zoom, pan: v.pan }; let q = xf.px(mm); LogicalPosition::new(ox + q.0 as f32, oy + q.1 as f32) };
     let base = { let v = view.borrow(); fit(doc.borrow().size, v.size.0, v.size.1) };
     let ev = |e: WindowEvent| { window.dispatch_event(e); };

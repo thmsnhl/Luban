@@ -39,7 +39,7 @@ component Button {
     in property <bool> primary: false;
     in property <bool> enabled: true;
     callback clicked();
-    min-height: 40px;
+    min-height: 32px;
     fs := FocusScope {
         key-pressed(e) => { if (root.enabled && (e.text == Key.Space || e.text == Key.Return)) { root.clicked(); return accept; } return reject; }
     }
@@ -52,7 +52,7 @@ component Button {
         border-radius: Signal.radius-sm;
         border-width: root.primary ? 0px : 1px;
         border-color: Signal.border-control;
-        Text { text: root.text; font-family: "Geist"; font-size: 14px; font-weight: 500; color: !root.enabled ? Signal.fg-muted : root.primary ? Signal.on-primary : Signal.fg;
+        Text { text: root.text; font-family: "Geist"; font-size: 13px; font-weight: 500; color: !root.enabled ? Signal.fg-muted : root.primary ? Signal.on-primary : Signal.fg;
                horizontal-alignment: center; vertical-alignment: center; }
     }
 }
@@ -60,15 +60,36 @@ component Button {
 component ToolButton {
     in property <string> text;
     in property <bool> enabled: true;
+    in property <bool> on: false;
     callback clicked();
-    min-height: 28px;
+    height: 28px;
+    width: lbl.preferred-width + 14px;
     ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
     Rectangle {
-        background: !root.enabled ? Signal.bg : ta.has-hover ? Signal.bg-muted : Signal.bg;
-        border-radius: Signal.radius-sm; border-width: 1px; border-color: Signal.border-control;
-        Text { text: root.text; font-family: "Geist"; font-size: 12px; font-weight: 500; color: root.enabled ? Signal.fg : Signal.fg-muted; horizontal-alignment: center; vertical-alignment: center; }
+        background: root.on ? Signal.info-subtle : (root.enabled && ta.has-hover) ? Signal.bg-muted : transparent;
+        border-radius: Signal.radius-sm;
+        lbl := Text { text: root.text; font-family: "Geist"; font-size: 12px; font-weight: 500; color: !root.enabled ? Signal.border-control : root.on ? Signal.info-fg : Signal.fg; horizontal-alignment: center; vertical-alignment: center; }
     }
 }
+
+component Sep { width: 1px; height: 18px; Rectangle { background: Signal.border; } }
+
+// Figma-style tab strip: text tabs with an underline on the active one
+component Tabs {
+    in property <[string]> items;
+    in-out property <int> current;
+    height: 40px;
+    Rectangle { y: parent.height - 1px; height: 1px; background: Signal.border; }
+    HorizontalLayout {
+        for item[i] in root.items: Rectangle {
+            Text { text: item; font-family: "Geist"; font-size: 13px; font-weight: i == root.current ? 600 : 500; color: i == root.current ? Signal.fg : Signal.fg-muted; horizontal-alignment: center; vertical-alignment: center; }
+            Rectangle { y: parent.height - 2px; height: 2px; background: i == root.current ? Signal.fg : transparent; }
+            TouchArea { clicked => { root.current = i; } }
+        }
+    }
+}
+
+export struct ShapeRow { name: string, detail: string, selected: bool, layer: int }
 
 component Badge {
     in property <string> text;
@@ -88,16 +109,16 @@ component Segmented {
     in property <[string]> items;
     in-out property <int> current;
     callback changed(int);
-    min-height: 40px;
+    min-height: 32px;
     Rectangle {
         background: Signal.bg-muted; border-radius: Signal.radius-sm;
         HorizontalLayout {
-            padding: 4px; spacing: 0px;
+            padding: 3px; spacing: 0px;
             for item[i] in root.items: Rectangle {
                 background: i == root.current ? Signal.bg : transparent;
                 border-radius: Signal.radius-sm;
                 drop-shadow-blur: i == root.current ? 2px : 0px; drop-shadow-color: #0000000f; drop-shadow-offset-y: 1px;
-                Text { text: item; font-family: "Geist"; font-size: 14px; font-weight: 500; color: i == root.current ? Signal.fg : Signal.fg-muted; horizontal-alignment: center; vertical-alignment: center; }
+                Text { text: item; font-family: "Geist"; font-size: 13px; font-weight: 500; color: i == root.current ? Signal.fg : Signal.fg-muted; horizontal-alignment: center; vertical-alignment: center; }
                 TouchArea { clicked => { root.current = i; root.changed(i); } }
             }
         }
@@ -120,14 +141,14 @@ component Field {
     in property <string> hint;
     in property <bool> bad: false;
     VerticalLayout {
-        spacing: 8px;
-        Label14 { text: root.label; }
+        spacing: 4px;
+        Caption12 { text: root.label; }
         Rectangle {
-            height: 40px; background: Signal.bg; border-radius: Signal.radius-sm; border-width: root.bad ? 2px : 1px; border-color: root.bad ? Signal.alarm : Signal.border-control;
+            height: 32px; background: Signal.bg; border-radius: Signal.radius-sm; border-width: root.bad ? 2px : 1px; border-color: root.bad ? Signal.alarm : Signal.border-control;
             TouchArea { mouse-cursor: text; clicked => { ti.focus(); } }
             HorizontalLayout {
                 padding-left: 12px; padding-right: 12px; spacing: 8px;
-                ti := TextInput { text <=> root.value; font-family: "Geist Mono"; font-size: 14px; color: Signal.fg; vertical-alignment: center; horizontal-stretch: 1; min-width: 24px; }
+                ti := TextInput { text <=> root.value; font-family: "Geist Mono"; font-size: 13px; color: Signal.fg; vertical-alignment: center; horizontal-stretch: 1; min-width: 24px; }
                 if !root.bad: Caption12 { text: root.unit; vertical-alignment: center; }
                 if root.bad: ResetLink { clicked => { root.reset(); } }
             }
@@ -154,6 +175,12 @@ export component App inherits Window {
     callback open-image();
     callback save-gcode();
     callback gview-show();
+    callback pick-shape(int, bool);
+    in property <[ShapeRow]> shape-rows;
+    out property <length> canvas-ox: canvas-card.absolute-position.x;
+    out property <length> canvas-oy: canvas-card.absolute-position.y;
+    out property <length> canvas-w: canvas-card.width;
+    out property <length> canvas-h: canvas-card.height;
     callback gview-close();
     in-out property <bool> gview-open: false;
     in property <string> gview-stats: "";
@@ -291,7 +318,7 @@ export component App inherits Window {
     changed tab-width => { root.fields-changed(); }
     changed tab-height => { root.fields-changed(); }
     changed show-rapids => { root.view-changed(); }
-    preferred-width: 1280px; preferred-height: 800px; min-width: 900px; min-height: 560px;
+    preferred-width: 1280px; preferred-height: 800px; min-width: 1100px; min-height: 560px;
     background: Signal.bg-subtle;
     default-font-family: "Geist";
     callback menu-open();
@@ -310,27 +337,71 @@ export component App inherits Window {
     }
 
     VerticalLayout {
-        // top bar
+        // title bar
         Rectangle {
-            height: 56px; background: Signal.bg;
+            height: 48px; background: Signal.bg;
             Rectangle { y: parent.height - 1px; height: 1px; background: Signal.border; }
             HorizontalLayout {
-                padding-left: 24px; padding-right: 24px; spacing: 16px;
-                Text { text: "Werkbank"; font-family: "Geist"; font-size: 16px; font-weight: 600; color: Signal.fg; vertical-alignment: center; }
-                Caption12 { text: "Snapmaker 2.0 A350 · " + (root.machine == 0 ? "CNC" : "Laser 10 W") + " · " + root.file-name; vertical-alignment: center; }
-                VerticalLayout { alignment: center; Segmented { items: ["CNC", "Laser"]; current <=> root.machine; width: 170px; min-height: 32px; } }
+                padding-left: 16px; padding-right: 16px; spacing: 12px;
+                Text { text: "Werkbank"; font-family: "Geist"; font-size: 14px; font-weight: 600; color: Signal.fg; vertical-alignment: center; }
+                Caption12 { text: root.file-name; vertical-alignment: center; overflow: elide; max-width: 300px; }
                 Rectangle { horizontal-stretch: 1; }
+                VerticalLayout { alignment: center; Segmented { items: ["CNC", "Laser"]; current <=> root.machine; width: 150px; min-height: 28px; } }
+                VerticalLayout { alignment: center; Caption12 { text: "Snapmaker A350 · " + (root.machine == 0 ? "CNC" : "Laser 10 W"); } }
                 VerticalLayout { alignment: center;
-                    if root.mk-state == 2: Badge { text: "Maschine verbunden"; fill: Signal.success-subtle; ink: Signal.success-fg; dot: Signal.success; }
-                    if root.mk-state != 2: Badge { text: "Maschine nicht verbunden"; fill: Signal.bg-muted; ink: Signal.fg-muted; dot: Signal.fg-muted; } }
+                    if root.mk-state == 2: Badge { text: "Verbunden"; fill: Signal.success-subtle; ink: Signal.success-fg; dot: Signal.success; }
+                    if root.mk-state != 2: Badge { text: "Getrennt"; fill: Signal.bg-muted; ink: Signal.fg-muted; dot: Signal.fg-muted; } }
                 VerticalLayout { alignment: center; Badge { text: "Nicht an Maschine geprüft"; fill: Signal.warning-subtle; ink: Signal.warning-fg; dot: Signal.warning; } }
             }
         }
         HorizontalLayout {
-            padding: 24px; spacing: 24px;
-            // canvas card
+            spacing: 0px;
+            // left: layers
             Rectangle {
-                horizontal-stretch: 1; background: Signal.bg; border-radius: Signal.radius-lg; border-width: 1px; border-color: Signal.border; clip: true;
+                width: 208px; background: Signal.bg;
+                Rectangle { x: parent.width - 1px; width: 1px; background: Signal.border; }
+                VerticalLayout {
+                    Rectangle { height: 40px;
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Signal.border; }
+                        HorizontalLayout { padding-left: 16px; padding-right: 16px;
+                            Text { text: "Ebenen"; font-family: "Geist"; font-size: 13px; font-weight: 600; color: Signal.fg; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            Caption12 { text: root.shape-rows.length; vertical-alignment: center; } } }
+                    Flickable { content-height: rows.preferred-height + 16px;
+                        rows := VerticalLayout { padding: 8px; spacing: 2px; alignment: start;
+                            if root.shape-rows.length == 0: Caption12 { text: "Noch keine Formen. Datei › Öffnen, oder rechts im Reiter Form eine neue anlegen."; wrap: word-wrap; }
+                            for row[i] in root.shape-rows: Rectangle { height: 36px; border-radius: Signal.radius-sm;
+                                background: row.selected ? Signal.info-subtle : ra.has-hover ? Signal.bg-muted : transparent;
+                                ra := TouchArea { pointer-event(e) => { if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) { root.pick-shape(i, e.modifiers.shift || e.modifiers.control || e.modifiers.meta); } } }
+                                HorizontalLayout { padding-left: 10px; padding-right: 10px; spacing: 8px;
+                                    VerticalLayout { alignment: center; Rectangle { width: 8px; height: 8px; border-radius: 4px;
+                                        background: root.machine == 1 ? (row.layer == 1 ? #d9381e : row.layer == 2 ? #1f62e0 : #8a8a8a) : #8a8a8a; } }
+                                    VerticalLayout { alignment: center; spacing: 0px;
+                                        Text { text: row.name; font-family: "Geist"; font-size: 13px; font-weight: 500; color: row.selected ? Signal.info-fg : Signal.fg; overflow: elide; }
+                                        Text { text: row.detail; font-family: "Geist"; font-size: 11px; color: Signal.fg-muted; overflow: elide; } } } } } }
+                }
+            }
+            // middle: tool row above the canvas
+            VerticalLayout {
+                horizontal-stretch: 1; spacing: 0px;
+                Rectangle { height: 40px; background: Signal.bg; min-width: 0px; clip: true;
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Signal.border; }
+                    HorizontalLayout { padding-left: 12px; padding-right: 12px; spacing: 2px; alignment: center;
+                        VerticalLayout { alignment: center; ToolButton { text: "Vereinen"; enabled: root.sel-count >= 2; clicked => { root.edit-op(0); } } }
+                        VerticalLayout { alignment: center; ToolButton { text: "Abziehen"; enabled: root.sel-count >= 2; clicked => { root.edit-op(1); } } }
+                        VerticalLayout { alignment: center; ToolButton { text: "Schnittmenge"; enabled: root.sel-count >= 2; clicked => { root.edit-op(2); } } }
+                        VerticalLayout { alignment: center; ToolButton { text: "Ausschluss"; enabled: root.sel-count >= 2; clicked => { root.edit-op(3); } } }
+                        VerticalLayout { alignment: center; padding-left: 6px; padding-right: 6px; Sep {} }
+                        VerticalLayout { alignment: center; ToolButton { text: "Duplizieren"; enabled: root.sel-count >= 1; clicked => { root.duplicate(); } } }
+                        VerticalLayout { alignment: center; ToolButton { text: "Löschen"; enabled: root.sel-count >= 1; clicked => { root.edit-delete(); } } }
+                        VerticalLayout { alignment: center; padding-left: 6px; padding-right: 6px; Sep {} }
+                        VerticalLayout { alignment: center; ToolButton { text: "Rückgängig"; enabled: root.can-undo; clicked => { root.edit-undo(); } } }
+                        VerticalLayout { alignment: center; ToolButton { text: "Wiederholen"; enabled: root.can-redo; clicked => { root.edit-redo(); } } }
+                        VerticalLayout { alignment: center; padding-left: 6px; padding-right: 6px; Sep {} }
+                        VerticalLayout { alignment: center; ToolButton { text: "Einrasten"; on: root.snap; clicked => { root.snap = !root.snap; } } }
+                    } }
+            canvas-card := Rectangle {
+                vertical-stretch: 1; background: Signal.bg-subtle; clip: true;
                 Image { source: root.preview; width: parent.width; height: parent.height; image-fit: fill;
                     changed width => { root.canvas-size(self.width, self.height); }
                     changed height => { root.canvas-size(self.width, self.height); } }
@@ -379,20 +450,6 @@ export component App inherits Window {
                                 gt := Text { x: 8px; y: 8px; text: root.gview-text; font-family: "Geist Mono"; font-size: 11px; color: Signal.fg; } } }
                     }
                 }
-                // form builder toolbar
-                Rectangle { x: 16px; y: 16px; width: 124px; height: tb.preferred-height; background: Signal.bg; border-radius: Signal.radius-sm; border-width: 1px; border-color: Signal.border;
-                    tb := VerticalLayout { padding: 8px; spacing: 6px; alignment: start;
-                        Caption12 { text: "Formen"; }
-                        ToolButton { text: "Vereinigen"; enabled: root.sel-count >= 2; clicked => { root.edit-op(0); } }
-                        ToolButton { text: "Abziehen"; enabled: root.sel-count >= 2; clicked => { root.edit-op(1); } }
-                        ToolButton { text: "Schnittmenge"; enabled: root.sel-count >= 2; clicked => { root.edit-op(2); } }
-                        ToolButton { text: "Ausschluss"; enabled: root.sel-count >= 2; clicked => { root.edit-op(3); } }
-                        ToolButton { text: root.snap ? "Einrasten: an" : "Einrasten: aus"; clicked => { root.snap = !root.snap; } }
-                        ToolButton { text: "Duplizieren"; enabled: root.sel-count >= 1; clicked => { root.duplicate(); } }
-                        ToolButton { text: "Löschen"; enabled: root.sel-count >= 1; clicked => { root.edit-delete(); } }
-                        ToolButton { text: "Rückgängig"; enabled: root.can-undo; clicked => { root.edit-undo(); } }
-                        ToolButton { text: "Wiederholen"; enabled: root.can-redo; clicked => { root.edit-redo(); } }
-                    } }
                 Rectangle { visible: !root.gview-open; x: parent.width - 516px; y: 16px; height: 24px; width: 500px; background: Signal.bg; border-radius: Signal.radius-sm; border-width: 1px; border-color: Signal.border;
                     HorizontalLayout { padding-left: 10px; spacing: 12px; alignment: start;
                         Rectangle { width: 10px; height: 10px; y: 7px; background: #ececec; border-width: 1px; border-color: #8a8a8a; }
@@ -414,15 +471,18 @@ export component App inherits Window {
                 Rectangle { x: 332px; y: parent.height - 40px; height: 24px; width: min(parent.width - 348px, 460px); background: Signal.bg; border-radius: Signal.radius-sm; border-width: 1px; border-color: Signal.border;
                     Caption12 { text: root.sel-text; x: 8px; width: parent.width - 16px; overflow: elide; vertical-alignment: center; } }
             }
-            // inspector
+            }
+            // right: properties
             Rectangle {
-                width: 320px; background: Signal.bg; border-radius: Signal.radius-lg; border-width: 1px; border-color: Signal.border;
-                Flickable { content-height: lay.preferred-height;
-                lay := VerticalLayout {
-                    padding: 24px; spacing: 16px; alignment: start;
-                    Segmented { items: ["Werkzeugweg", "Formen", "Maschine"]; current <=> root.panel; }
+                width: 288px; background: Signal.bg;
+                Rectangle { width: 1px; background: Signal.border; }
+                VerticalLayout {
+                    Tabs { items: ["Werkzeugweg", "Form", "Maschine"]; current <=> root.panel; }
+                    Flickable { content-height: lay.preferred-height;
+                    lay := VerticalLayout {
+                    padding: 16px; spacing: 12px; alignment: start;
                     if root.panel == 0 && root.machine == 0: VerticalLayout { spacing: 16px;
-                    Text { text: "Werkzeugweg"; font-family: "Geist"; font-size: 20px; font-weight: 600; color: Signal.fg; }
+                    Text { text: "Werkzeugweg"; font-family: "Geist"; font-size: 13px; font-weight: 600; color: Signal.fg; }
                     Segmented { items: ["Linie", "Außen", "Innen", "Tasche"]; current <=> root.mode; }
                     if root.mode >= 1: Field { label: "Werkzeugdurchmesser"; value <=> root.tool; unit: "mm"; bad: root.bad[0]; reset => { root.reset-field(0); } }
                     if root.mode == 3: Field { label: "Zustellung seitlich (Step-over)"; value <=> root.stepover; unit: "mm"; bad: root.bad[1]; hint: "Abstand zwischen zwei Bahnen. Höchstens der Werkzeugdurchmesser."; reset => { root.reset-field(1); } }
@@ -451,7 +511,7 @@ export component App inherits Window {
                         cwarn := Text { x: 12px; y: 12px; width: parent.width - 24px; text: "Nicht an der Maschine geprüft. Erster Lauf: Reststück, beaufsichtigt, Schutzbrille, Spindelschutz. Z-Null auf die Materialoberseite, X/Y-Null in die Mitte des Dokuments. Vorschub, Eintauchen und Spindel stehen im Formular: für das Material prüfen."; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.warning-fg; } }
                     }
                     if root.panel == 0 && root.machine == 1: VerticalLayout { spacing: 16px;
-                        Text { text: "Laser"; font-family: "Geist"; font-size: 20px; font-weight: 600; color: Signal.fg; }
+                        Text { text: "Laser"; font-family: "Geist"; font-size: 13px; font-weight: 600; color: Signal.fg; }
                         Segmented { items: ["Linie", "Füllen", "Bild"]; current <=> root.l-mode; }
                         if root.l-mode == 2: Button { text: "Bild öffnen …"; clicked => { root.open-image(); } }
                         if root.l-mode == 2: Caption12 { text: root.img-name == "" ? "Noch kein Bild gewählt (PNG oder JPEG)" : root.img-name; wrap: word-wrap; }
@@ -497,7 +557,7 @@ export component App inherits Window {
                         HorizontalLayout { Caption12 { text: "Geschätzte Zeit"; } Rectangle { horizontal-stretch: 1; } Mono14 { text: root.estimate; } }
                     }
                     if root.panel == 2: VerticalLayout { spacing: 16px;
-                        Text { text: "Maschine"; font-family: "Geist"; font-size: 20px; font-weight: 600; color: Signal.fg; }
+                        Text { text: "Maschine"; font-family: "Geist"; font-size: 13px; font-weight: 600; color: Signal.fg; }
                         Field { label: "Adresse (IP)"; value <=> root.mk-host; hint: "Am Touchscreen: Einstellungen › WLAN. Maschine und Rechner im selben Netz."; }
                         if root.mk-state != 2: Button { text: root.mk-state == 1 ? "Verbinde …" : "Verbinden"; primary: true; enabled: root.mk-state == 0; clicked => { root.mk-connect(); } }
                         if root.mk-state == 2: Text { text: root.mk-info; wrap: word-wrap; font-family: "Geist"; font-size: 14px; font-weight: 600; color: Signal.fg; }
@@ -511,7 +571,7 @@ export component App inherits Window {
                         Caption12 { text: "Es gibt hier absichtlich kein Starten, Pausieren oder Stoppen: die Datei wird nur abgelegt und am Touchscreen gestartet."; wrap: word-wrap; }
                     }
                     if root.panel == 1: VerticalLayout { spacing: 16px;
-                        Text { text: "Neue Form"; font-family: "Geist"; font-size: 20px; font-weight: 600; color: Signal.fg; }
+                        Text { text: "Neue Form"; font-family: "Geist"; font-size: 13px; font-weight: 600; color: Signal.fg; }
                         Segmented { items: ["Rechteck", "Kreis", "Langloch"]; current <=> root.shape-kind; }
                         HorizontalLayout { spacing: 12px;
                             Field { label: root.shape-kind == 1 ? "Durchmesser" : "Breite"; value <=> root.new-w; unit: "mm"; }
@@ -522,7 +582,7 @@ export component App inherits Window {
                         Caption12 { text: "Maße ab der Mitte des Dokuments; Y zeigt nach oben."; wrap: word-wrap; }
                         Button { text: "Hinzufügen"; primary: true; clicked => { root.add-shape(); } }
                         Rectangle { height: 1px; background: Signal.border; }
-                        Text { text: "Auswahl verändern"; font-family: "Geist"; font-size: 20px; font-weight: 600; color: Signal.fg; }
+                        Text { text: "Auswahl verändern"; font-family: "Geist"; font-size: 13px; font-weight: 600; color: Signal.fg; }
                         HorizontalLayout { spacing: 12px;
                             Field { label: "Verschieben X"; value <=> root.mv-x; unit: "mm"; }
                             Field { label: "Verschieben Y"; value <=> root.mv-y; unit: "mm"; } }
@@ -548,7 +608,7 @@ export component App inherits Window {
                         Text { text: "Laser-Ebene der Auswahl"; font-family: "Geist"; font-size: 14px; font-weight: 600; color: Signal.fg; }
                         Segmented { items: ["Ebene 1", "Ebene 2", "Ebene 3"]; current <=> root.sel-layer; changed(i) => { if root.sel-count >= 1 { root.set-layer(i); } } }
                         Rectangle { height: 1px; background: Signal.border; }
-                        Text { text: "Foto als Unterlage"; font-family: "Geist"; font-size: 20px; font-weight: 600; color: Signal.fg; }
+                        Text { text: "Foto als Unterlage"; font-family: "Geist"; font-size: 13px; font-weight: 600; color: Signal.fg; }
                         Button { text: root.bk-state == 0 ? "Foto öffnen …" : "Anderes Foto …"; clicked => { root.bk-open(); } }
                         if root.bk-state == 2: HorizontalLayout { spacing: 12px;
                             Field { label: "Breite"; value <=> root.bk-w; unit: "mm"; }
@@ -568,6 +628,7 @@ export component App inherits Window {
                         Text { visible: root.sel-text != ""; text: root.sel-text; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.fg-muted; }
                     }
                 } }
+                }
             }
         }
     }

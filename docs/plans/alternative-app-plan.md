@@ -456,3 +456,7 @@ Formen tab › "Ausrichten": with two or more shapes selected, left / centre / r
 ## 27. Selection box
 
 Shift-, Ctrl- or Cmd-drag from empty canvas draws a dashed blue box; every shape whose bounding box touches it is selected, added to what was selected before. A plain drag on empty space still pans. Touching means bounding boxes overlap, so a shape inside another's hole counts as hit.
+
+## 28. Figma-style layout
+
+Three columns like Figma instead of a floating card plus inspector: left a layer list ("Ebenen": one row per shape with a short description, laser layer colour dot, click selects, Shift/Ctrl/Cmd-click adds), in the middle a tool row (combine, subtract, intersect, exclude, duplicate, delete, undo, redo, snap) above a full-bleed canvas, right the properties with an underlined tab strip (Werkzeugweg, Form, Maschine). Controls are denser (32 px fields and buttons, 13 px type). Minimum window width is now 1100 px. Shape names are plain "Form n" for now; renaming and reordering are not built.
