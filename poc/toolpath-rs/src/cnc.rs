@@ -27,6 +27,8 @@ pub struct CncPathSettings {
     /// Pocket only: leave holes and islands standing (needs nesting-aware offsets). The reference engine ignores them,
     /// so this is off by default and the oracle tests run without it.
     pub islands: bool,
+    /// Spindle power in percent (`M3 P..`); 100 is what the reference writes.
+    pub spindle_percent: f64,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PathType { Path, Outline, Inside, Pocket }
@@ -42,7 +44,7 @@ impl Default for CncPathSettings {
     fn default() -> Self {
         Self { width_mm: 0.0, height_mm: 0.0, target_depth: 2.0, step_down: 0.5, safety_height: 1.0, stop_height: 80.0,
             jog_speed: 1500.0, work_speed: 300.0, plunge_speed: 300.0, path_type: PathType::Path, tool_diameter: 3.175, step_over: 0.25,
-            direction: Direction::Native, tabs: Tabs::default(), islands: false }
+            direction: Direction::Native, tabs: Tabs::default(), islands: false, spindle_percent: 100.0 }
     }
 }
 
@@ -107,7 +109,7 @@ pub fn cnc_path_toolpath(svg: &str, s: &CncPathSettings) -> Result<Value, Error>
             jog += ((line[0].0 - pos.0).powi(2) + (line[0].1 - pos.1).powi(2)).sqrt();
             o.mv(0, Some(line[0].0), Some(line[0].1), None, None);
             o.mv(0, None, None, Some(s.safety_height), None);
-            if first { o.data.push(json!({"M": 3, "P": 100.0})); first = false; }
+            if first { o.data.push(json!({"M": 3, "P": s.spindle_percent})); first = false; }
             o.mv(1, None, None, Some(-d), Some(s.plunge_speed));
             plunge += s.safety_height + d; min_z = min_z.min(-d);
             let mut prev = line[0];

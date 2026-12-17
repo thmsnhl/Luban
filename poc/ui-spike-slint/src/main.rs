@@ -91,17 +91,19 @@ fn read_svg_file(path: &std::path::Path) -> Result<Doc, String> {
 // ---------------------------------------------------------------------------------------------------------------
 // The form: validation, last valid values
 
-/// Field order: tool diameter, step-over, depth, tab count, tab width, tab height.
-const NAMES: [&str; 6] = ["Werkzeugdurchmesser", "Zustellung seitlich", "Frästiefe", "Stege", "Stegbreite", "Steghöhe"];
-type Errs = [Option<String>; 6];
+/// Field order: tool diameter, step-over, depth, tab count, tab width, tab height, cutting feed, plunge feed, depth per pass, spindle.
+const NAMES: [&str; 10] = ["Werkzeugdurchmesser", "Zustellung seitlich", "Frästiefe", "Stege", "Stegbreite", "Steghöhe", "Vorschub", "Eintauchen", "Tiefe je Durchgang", "Spindel"];
+type Errs = [Option<String>; 10];
 
-struct Form { mode: i32, dir: i32, v: [String; 6] }
-struct Params { tool: f64, stepover: f64, depth: f64, tabs: Tabs, climb: bool }
+struct Form { mode: i32, dir: i32, v: [String; 10] }
+#[derive(Debug)]
+struct Params { tool: f64, stepover: f64, depth: f64, tabs: Tabs, climb: bool, feed: f64, plunge: f64, step_down: f64, spindle: f64 }
 
 fn read_form(app: &App) -> Form {
     Form { mode: app.get_mode(), dir: app.get_dir(),
            v: [app.get_tool().to_string(), app.get_stepover().to_string(), app.get_depth().to_string(),
-               app.get_tab_count().to_string(), app.get_tab_width().to_string(), app.get_tab_height().to_string()] }
+               app.get_tab_count().to_string(), app.get_tab_width().to_string(), app.get_tab_height().to_string(),
+               app.get_feed().to_string(), app.get_plunge().to_string(), app.get_step_down().to_string(), app.get_spindle().to_string()] }
 }
 
 /// Parse a form field ("3.175" or "3,175") into a number within [min, max].
@@ -143,17 +145,27 @@ fn validate(f: &Form) -> Result<Params, Errs> {
             Err(m) => { e[5] = Some(m); None }
         };
     }
+    let num = |i: usize, min: f64, max: f64, unit: &str, e: &mut Errs| -> Option<f64> {
+        let t = f.v[i].trim().replace(',', ".");
+        match t.parse::<f64>() { Ok(v) if v.is_finite() && v >= min && v <= max => Some(v), Ok(_) => { e[i] = Some(format!("zwischen {min} und {max}{unit}")); None } Err(_) => { e[i] = Some("keine Zahl".into()); None } }
+    };
+    let feed = num(6, 10.0, 3000.0, " mm/min", &mut e);
+    let plunge = num(7, 10.0, 1000.0, " mm/min", &mut e);
+    let step_down = num(8, 0.05, 25.0, " mm", &mut e);
+    let spindle = num(9, 1.0, 100.0, " %", &mut e);
+    if let (Some(d), Some(sd)) = (depth, step_down) { if d / sd > 200.0 { e[8] = Some("zu viele Durchgänge (über 200): größer wählen".into()); } }
     match (tool, depth, stepover, n, tw, th) {
         (Some(tool), Some(depth), Some(stepover), Some(n), Some(w), Some(h)) if e.iter().all(|x| x.is_none()) =>
-            Ok(Params { tool, stepover, depth, tabs: Tabs { count: n, width: w, height: h }, climb: f.dir == 0 }),
+            Ok(Params { tool, stepover, depth, tabs: Tabs { count: n, width: w, height: h }, climb: f.dir == 0,
+                feed: feed.unwrap(), plunge: plunge.unwrap(), step_down: step_down.unwrap(), spindle: spindle.unwrap() }),
         _ => Err(e),
     }
 }
 
 /// Which fields the form shows for this mode (and tab count).
-fn visible(mode: i32, tabs_on: bool) -> [bool; 6] { [mode >= 1, mode == 3, true, mode <= 2, mode <= 2 && tabs_on, mode <= 2 && tabs_on] }
+fn visible(mode: i32, tabs_on: bool) -> [bool; 10] { [mode >= 1, mode == 3, true, mode <= 2, mode <= 2 && tabs_on, mode <= 2 && tabs_on, true, true, true, true] }
 
-type Last = RefCell<[String; 6]>; // last valid value of each field
+type Last = RefCell<[String; 10]>; // last valid value of each field
 
 /// Value to put back into the step-over field: the last valid one, but never above the current tool diameter.
 fn restore_stepover(last: &str, tool: &str) -> String {
@@ -179,14 +191,14 @@ fn refresh(app: &App, last: &Last) {
     let e = match validate(&f) { Ok(_) => Errs::default(), Err(e) => e };
     {
         let mut l = last.borrow_mut();
-        for i in 0..6 {
+        for i in 0..10 {
             let dependency_ok = match i { 1 => e[0].is_none(), 5 => e[2].is_none(), _ => true };
             if vis[i] && e[i].is_none() && dependency_ok { l[i] = f.v[i].clone(); }
         }
     }
     app.set_tabs_active(tabs_on && f.mode <= 2);
     app.set_bad(ModelRc::new(VecModel::from(e.iter().map(|x| x.is_some()).collect::<Vec<_>>())));
-    let first = (0..6).find_map(|i| e[i].as_ref().map(|m| format!("{}: {m}", NAMES[i])));
+    let first = (0..10).find_map(|i| e[i].as_ref().map(|m| format!("{}: {m}", NAMES[i])));
     app.set_error(first.clone().unwrap_or_default().into());
     app.set_valid(first.is_none());
 }
@@ -196,7 +208,8 @@ fn reset_field(app: &App, last: &Last, i: usize) {
     let f = read_form(app);
     let v = match i { 1 => restore_stepover(&l[1], &f.v[0]), 5 => restore_tab_height(&l[5], &f.v[2]), _ => l[i].clone() };
     match i { 0 => app.set_tool(v.into()), 1 => app.set_stepover(v.into()), 2 => app.set_depth(v.into()),
-              3 => app.set_tab_count(v.into()), 4 => app.set_tab_width(v.into()), _ => app.set_tab_height(v.into()) }
+              3 => app.set_tab_count(v.into()), 4 => app.set_tab_width(v.into()), 5 => app.set_tab_height(v.into()),
+              6 => app.set_feed(v.into()), 7 => app.set_plunge(v.into()), 8 => app.set_step_down(v.into()), _ => app.set_spindle(v.into()) }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -377,10 +390,10 @@ fn compute(doc: &Doc, f: &Form) -> Result<(Scene, f64), String> { compute_full(d
 
 /// The same, with the toolpath and settings the G-code is made from.
 fn compute_full(doc: &Doc, f: &Form) -> Result<(Scene, f64, Value, CncPathSettings), String> {
-    let p = validate(f).map_err(|e| (0..6).find_map(|i| e[i].as_ref().map(|m| format!("{}: {m}", NAMES[i]))).unwrap_or_default())?;
+    let p = validate(f).map_err(|e| (0..10).find_map(|i| e[i].as_ref().map(|m| format!("{}: {m}", NAMES[i]))).unwrap_or_default())?;
     let path_type = match f.mode { 0 => PathType::Path, 1 => PathType::Outline, 2 => PathType::Inside, _ => PathType::Pocket };
     let direction = if f.mode == 1 || f.mode == 2 { if p.climb { Direction::Climb } else { Direction::Conventional } } else { Direction::Native };
-    let s = CncPathSettings { width_mm: doc.size.0, height_mm: doc.size.1, target_depth: p.depth, step_down: 1.0, step_over: p.stepover,
+    let s = CncPathSettings { width_mm: doc.size.0, height_mm: doc.size.1, target_depth: p.depth, step_down: p.step_down, work_speed: p.feed, plunge_speed: p.plunge, spindle_percent: p.spindle, step_over: p.stepover,
         tool_diameter: p.tool, path_type, direction, tabs: p.tabs, islands: true, ..Default::default() };
     let tp = cnc_path_toolpath(&doc.svg, &s).map_err(|e| format!("{e:?}"))?;
     let (cuts, tabs, rapids) = toolpath_segments(&tp);
@@ -1405,6 +1418,26 @@ fn simulate(app: &App, window: &Rc<MinimalSoftwareWindow>, view: &Rc<RefCell<Vie
 #[cfg(test)]
 mod tests {
     #[test]
+    fn feed_plunge_depth_per_pass_and_spindle_are_checked_and_reach_the_toolpath() {
+        let mut f = form(OUTSIDE, "3.175", "1.0", "3.0");
+        for (i, bad) in [(6, "5"), (6, "abc"), (7, "2000"), (8, "0.01"), (9, "0"), (9, "120")] { let mut g = form(OUTSIDE, "3.175", "1.0", "3.0"); g.v[i] = bad.into(); assert!(validate(&g).is_err(), "{i} {bad}"); }
+        let mut g = form(OUTSIDE, "3.175", "1.0", "30.0"); g.v[8] = "0.1".into(); assert!(validate(&g).unwrap_err()[8].as_ref().unwrap().contains("Durchgänge"), "300 passes");
+        f.v[6] = "120,5".into(); f.v[7] = "80".into(); f.v[8] = "1.5".into(); f.v[9] = "40".into();
+        let p = validate(&f).unwrap();
+        assert_eq!((p.feed, p.plunge, p.step_down, p.spindle), (120.5, 80.0, 1.5, 40.0));
+        let doc = doc_of("<rect x='20' y='20' width='40' height='30' fill='none' stroke='black'/>", 120.0, 80.0);
+        let (_, _, tp, st) = compute_full(&doc, &f).unwrap();
+        let g = cncjob::gcode(&tp, &st, "t");
+        assert!(g.contains("M3 P40"), "{g}");
+        assert!(g.contains("F120.5") && g.contains("F80"), "feeds in the file");
+        assert!(g.contains("Z-1.50") && g.contains("Z-3.00"), "two passes of 1.5 mm");
+        assert!(g.contains(";work_speed(mm/minute): 120.5"));
+        // the spindle line of the default stays what the reference writes
+        let (_, _, tp0, st0) = compute_full(&doc, &form(OUTSIDE, "3.175", "1.0", "3.0")).unwrap();
+        assert!(cncjob::gcode(&tp0, &st0, "t").contains("M3 P100"));
+    }
+
+    #[test]
     fn the_photo_view_maps_clicks_to_photo_pixels_and_back() {
         let ps = (1200u32, 900u32);
         let r = calib_rect(ps, (120.0, 80.0));
@@ -1440,7 +1473,7 @@ mod tests {
     const INSIDE: i32 = 2;
     const POCKET: i32 = 3;
     fn form(mode: i32, tool: &str, stepover: &str, depth: &str) -> Form {
-        Form { mode, dir: 0, v: [tool.into(), stepover.into(), depth.into(), "0".into(), "4".into(), "1".into()] }
+        Form { mode, dir: 0, v: [tool.into(), stepover.into(), depth.into(), "0".into(), "4".into(), "1".into(), "300".into(), "300".into(), "1".into(), "100".into()] }
     }
     fn doc_of(shapes: &str, w: f64, h: f64) -> Doc {
         load_doc(&format!("<svg xmlns='http://www.w3.org/2000/svg' width='{w}mm' height='{h}mm' viewBox='0 0 {w} {h}'>{shapes}</svg>"), "test").unwrap()

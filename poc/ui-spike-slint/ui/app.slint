@@ -260,6 +260,12 @@ export component App inherits Window {
     in-out property <string> tab-count: "0";
     in-out property <string> tab-width: "4";
     in-out property <string> tab-height: "1";
+    in-out property <string> feed: "300";
+    in-out property <string> plunge: "300";
+    in-out property <string> step-down: "1";
+    in-out property <string> spindle: "100";
+    changed feed => { root.fields-changed(); } changed plunge => { root.fields-changed(); }
+    changed step-down => { root.fields-changed(); } changed spindle => { root.fields-changed(); }
     in-out property <string> tool: "3.175";
     in-out property <string> stepover: "1.0";
     in-out property <string> depth: "2.0";
@@ -378,7 +384,12 @@ export component App inherits Window {
                     if root.mode == 1 || root.mode == 2: VerticalLayout { spacing: 8px;
                         Label14 { text: "Schnittrichtung"; }
                         Segmented { items: ["Gleichlauf", "Gegenlauf"]; current <=> root.dir; } }
-                    Field { label: "Frästiefe"; value <=> root.depth; unit: "mm"; bad: root.bad[2]; hint: "Gesamttiefe, in Schritten von 1 mm."; reset => { root.reset-field(2); } }
+                    Field { label: "Frästiefe"; value <=> root.depth; unit: "mm"; bad: root.bad[2]; hint: "Gesamttiefe."; reset => { root.reset-field(2); } }
+                    Field { label: "Tiefe je Durchgang"; value <=> root.step-down; unit: "mm"; bad: root.bad[8]; hint: "Wie tief jeder Durchgang geht. Hartes Material: wenig."; reset => { root.reset-field(8); } }
+                    HorizontalLayout { spacing: 12px;
+                        Field { label: "Vorschub"; value <=> root.feed; unit: "mm/min"; bad: root.bad[6]; hint: "Geschwindigkeit beim Fräsen."; reset => { root.reset-field(6); } }
+                        Field { label: "Eintauchen"; value <=> root.plunge; unit: "mm/min"; bad: root.bad[7]; hint: "Vorschub beim Eintauchen in Z."; reset => { root.reset-field(7); } } }
+                    Field { label: "Spindel"; value <=> root.spindle; unit: "%"; bad: root.bad[9]; hint: "Drehzahl in Prozent des Maximums."; reset => { root.reset-field(9); } }
                     if root.mode <= 2: Field { label: "Stege"; value <=> root.tab-count; unit: "Stück"; bad: root.bad[3]; hint: "0 = keine. Bleiben stehen, damit das Teil nicht wegrutscht."; reset => { root.reset-field(3); } }
                     if root.mode <= 2 && root.tabs-active: HorizontalLayout { spacing: 12px;
                         Field { label: "Stegbreite"; value <=> root.tab-width; unit: "mm"; bad: root.bad[4]; reset => { root.reset-field(4); } }
@@ -391,7 +402,7 @@ export component App inherits Window {
                     Text { visible: root.l-note != ""; height: root.l-note != "" ? self.preferred-height : 0px; text: root.l-note; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: root.gcode-ready ? Signal.fg-muted : Signal.alarm; }
                     Text { text: root.cnc-hint; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.fg-muted; }
                     Rectangle { background: Signal.warning-subtle; border-radius: Signal.radius-sm; height: cwarn.preferred-height + 24px;
-                        cwarn := Text { x: 12px; y: 12px; width: parent.width - 24px; text: "Nicht an der Maschine geprüft. Erster Lauf: Reststück, beaufsichtigt, Schutzbrille, Spindelschutz. Z-Null auf die Materialoberseite, X/Y-Null in die Mitte des Dokuments. Spindel läuft mit 100 %."; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.warning-fg; } }
+                        cwarn := Text { x: 12px; y: 12px; width: parent.width - 24px; text: "Nicht an der Maschine geprüft. Erster Lauf: Reststück, beaufsichtigt, Schutzbrille, Spindelschutz. Z-Null auf die Materialoberseite, X/Y-Null in die Mitte des Dokuments. Vorschub, Eintauchen und Spindel stehen im Formular: für das Material prüfen."; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.warning-fg; } }
                     }
                     if root.panel == 0 && root.machine == 1: VerticalLayout { spacing: 16px;
                         Text { text: "Laser"; font-family: "Geist"; font-size: 20px; font-weight: 600; color: Signal.fg; }
