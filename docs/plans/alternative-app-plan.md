@@ -325,7 +325,7 @@ The build needed a lockfile pin: Slint 1.19 requires rustc 1.95 and `parlance` 1
 | --- | --- |
 | 1 Retina text | pass |
 | 2 Native menu bar | pass |
-| 3 Zoom | works, but the owner reports it only reacted to a three-finger gesture; cause not yet understood |
+| 3 Zoom | pass (two-finger scroll; an earlier note about three fingers was a misreport) |
 | 4 Pan | pass |
 | 5 Resize | **fail**: the window was fixed-size (root `width`/`height` set). Fixed in the next commit, not re-tested on a Mac |
 | 6 Keyboard | Tab and the 2 px focus ring work; **fail**: Space/Return/click did nothing, because the FocusScope sat above the TouchArea. Fixed, not re-tested |
