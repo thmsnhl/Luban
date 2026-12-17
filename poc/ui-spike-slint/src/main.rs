@@ -225,6 +225,13 @@ fn run_op(doc: &mut Doc, ed: &mut Editor, op: usize) -> Result<String, String> {
     Ok(msg)
 }
 
+fn set_layer_selected(doc: &mut Doc, ed: &mut Editor, layer: u8) -> bool {
+    if ed.sel.is_empty() || ed.sel.iter().all(|&i| doc.shapes.shapes.get(i).map_or(true, |s| s.layer == layer)) { return false; }
+    ed.hist.record(doc.shapes.clone());
+    doc.shapes.set_layer(&ed.sel, layer);
+    doc.sync(); true
+}
+
 fn delete_selected(doc: &mut Doc, ed: &mut Editor) -> bool {
     if ed.sel.is_empty() { return false; }
     ed.hist.record(doc.shapes.clone());
@@ -290,6 +297,12 @@ enum Drag {
     Pending { down: Pt, down_mm: Pt, hit: Option<usize>, additive: bool },
     Pan { last: Pt },
     Shapes { before: Design, orig: Vec<(usize, Shape)>, kind: Kind, changed: bool },
+}
+
+/// Layer shown in the "Ebene" switch: that of the selection, or of its first shape when they differ.
+fn show_layer(app: &App, doc: &Doc, ed: &Editor) {
+    let l = ed.sel.first().and_then(|&i| doc.shapes.shapes.get(i)).map_or(0, |s| s.layer as i32);
+    app.set_sel_layer(l);
 }
 
 fn show_edit(app: &App, ed: &Editor, msg: &str) {
@@ -366,27 +379,46 @@ fn compute(doc: &Doc, f: &Form) -> Result<(Scene, f64), String> {
 // ---------------------------------------------------------------------------------------------------------------
 // Laser mode
 
-type LLast = RefCell<[String; 11]>;
+type LLast = RefCell<[String; 17]>;
 
 fn read_lform(app: &App) -> laser::LForm {
     laser::LForm { mode: app.get_l_mode(), img_mode: app.get_l_img_mode(), invert: app.get_l_invert(),
-        v: [app.get_l_power(), app.get_l_speed(), app.get_l_passes(), app.get_l_focus(), app.get_l_interval(), app.get_l_threshold(), app.get_l_width(), app.get_l_x(), app.get_l_y(), app.get_l_angle(), app.get_l_cell()].map(|s| s.to_string()) }
+        v: [app.get_l_power(), app.get_l_speed(), app.get_l_passes(), app.get_l_focus(), app.get_l_interval(), app.get_l_threshold(), app.get_l_width(), app.get_l_x(), app.get_l_y(), app.get_l_angle(), app.get_l_cell(),
+            app.get_l_power2(), app.get_l_speed2(), app.get_l_passes2(), app.get_l_power3(), app.get_l_speed3(), app.get_l_passes3()].map(|s| s.to_string()),
+        layers_used: { let u = app.get_l_used(); let g = |i| u.row_data(i).unwrap_or(false); [g(0), g(1), g(2)] } }
 }
 fn set_lfield(app: &App, i: usize, v: String) {
     match i { 0 => app.set_l_power(v.into()), 1 => app.set_l_speed(v.into()), 2 => app.set_l_passes(v.into()), 3 => app.set_l_focus(v.into()), 4 => app.set_l_interval(v.into()),
-              5 => app.set_l_threshold(v.into()), 6 => app.set_l_width(v.into()), 7 => app.set_l_x(v.into()), 8 => app.set_l_y(v.into()), 9 => app.set_l_angle(v.into()), _ => app.set_l_cell(v.into()) }
+              5 => app.set_l_threshold(v.into()), 6 => app.set_l_width(v.into()), 7 => app.set_l_x(v.into()), 8 => app.set_l_y(v.into()), 9 => app.set_l_angle(v.into()), 10 => app.set_l_cell(v.into()),
+              11 => app.set_l_power2(v.into()), 12 => app.set_l_speed2(v.into()), 13 => app.set_l_passes2(v.into()), 14 => app.set_l_power3(v.into()), 15 => app.set_l_speed3(v.into()), _ => app.set_l_passes3(v.into()) }
 }
-fn first_lerror(e: &laser::Errs) -> Option<String> { (0..11).find_map(|i| e[i].as_ref().map(|m| format!("{}: {m}", laser::NAMES[i]))) }
+fn first_lerror(e: &laser::Errs) -> Option<String> { (0..17).find_map(|i| e[i].as_ref().map(|m| format!("{}: {m}", laser::NAMES[i]))) }
+
+/// Which laser layers hold shapes (layer 1 counts as used when nothing else is, so its fields always show).
+fn layers_used(doc: &Doc) -> [bool; 3] {
+    let mut u = [false; 3];
+    for sh in &doc.shapes.shapes { u[(sh.layer as usize).min(2)] = true; }
+    if !u.iter().any(|&b| b) { u[0] = true; }
+    u
+}
+/// Tell the form which layers are in use; true if that changed (the form must then be checked again).
+fn push_layers(app: &App, doc: &Doc) -> bool {
+    let u = layers_used(doc);
+    let old = app.get_l_used();
+    let same = (0..3).all(|i| old.row_data(i) == Some(u[i]));
+    if !same { app.set_l_used(ModelRc::new(VecModel::from(u.to_vec()))); }
+    !same
+}
 
 /// The laser form's twin of [`refresh`]: mark bad fields, enable or disable the button, remember last valid values.
 fn refresh_laser(app: &App, last: &LLast) {
     let f = read_lform(app);
     let many = f.v[2].trim().parse::<usize>().map_or(false, |n| n > 1 && n <= 20);
-    let vis = laser::visible(f.mode, f.img_mode, many);
+    let vis = laser::visible(f.mode, f.img_mode, many, f.layers_used);
     let e = match laser::validate(&f) { Ok(_) => Default::default(), Err(e) => e };
-    { let mut l = last.borrow_mut(); for i in 0..11 { if vis[i] && e[i].is_none() { l[i] = f.v[i].clone(); } } }
+    { let mut l = last.borrow_mut(); for i in 0..17 { if vis[i] && e[i].is_none() { l[i] = f.v[i].clone(); } } }
     app.set_l_many(many);
-    app.set_l_bad(ModelRc::new(VecModel::from((0..11).map(|i| e[i].is_some()).collect::<Vec<_>>())));
+    app.set_l_bad(ModelRc::new(VecModel::from((0..17).map(|i| e[i].is_some()).collect::<Vec<_>>())));
     let first = first_lerror(&e);
     app.set_error(first.clone().unwrap_or_default().into());
     app.set_valid(first.is_none());
@@ -429,6 +461,14 @@ fn compute_laser(doc: &Doc, img: Option<&(String, image::DynamicImage)>, f: &las
         laser::FILL => {
             let shapes: Vec<Vec<Vec<Pt>>> = doc.shapes.shapes.iter().filter(|sh| sh.closed).map(|sh| sh.rings.clone()).collect();
             laser::plan_fill(&shapes, doc.size, &p)?
+        }
+        _ if doc.shapes.shapes.iter().any(|sh| sh.layer > 0) => {
+            // one SVG per used layer, in layer order
+            let svgs: Vec<(usize, String)> = (0..3).filter_map(|k| {
+                let shapes: Vec<_> = doc.shapes.shapes.iter().filter(|sh| sh.layer as usize == k).cloned().collect();
+                if shapes.is_empty() { None } else { Some((k, Design { size: doc.size, shapes }.to_svg())) }
+            }).collect();
+            laser::plan_layers(&svgs, doc.size, &p)?
         }
         _ => laser::plan_vector(&doc.svg, doc.size, &p)?,
     };
@@ -615,6 +655,8 @@ fn main() {
     // --select=0,1 and --op=N: headless check of the form builder
     let mut doc = doc; let mut ed = Editor::new();
     if let Some(v) = arg_value("--select=") { ed.sel = v.split(',').filter_map(|x| x.parse().ok()).collect(); }
+    if let Some(l) = arg_value("--layer=").and_then(|v| v.parse::<u8>().ok()) { set_layer_selected(&mut doc, &mut ed, l); }
+    push_layers(&app, &doc); show_layer(&app, &doc, &ed);
     let mut msg = String::new();
     if let Some(o) = arg_value("--op=").and_then(|v| v.parse::<usize>().ok()) { msg = run_op(&mut doc, &mut ed, o).unwrap_or_else(|e| e); }
     if let Some(p) = arg_value("--save=") { println!("{}", save_svg_file(&doc, std::path::Path::new(&p)).map_or_else(|e| e, |_| format!("gespeichert: {p}"))); }
@@ -751,9 +793,10 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
 
     // compute from the current form and show the result; on failure keep the design but drop the tool path
     let generate = {
-        let (scene, doc, redraw, weak, img, plan) = (scene.clone(), doc.clone(), redraw.clone(), weak.clone(), img.clone(), plan.clone());
+        let (scene, doc, redraw, weak, img, plan, llast) = (scene.clone(), doc.clone(), redraw.clone(), weak.clone(), img.clone(), plan.clone(), llast.clone());
         Rc::new(move || {
             let Some(app) = weak.upgrade() else { return };
+            if push_layers(&app, &doc.borrow()) && app.get_machine() == 1 { refresh_laser(&app, &llast); }
             if !app.get_valid() { return; }
             let result = if app.get_machine() == 1 {
                 compute_laser(&doc.borrow(), img.borrow().as_ref(), &read_lform(&app)).map(|(s, pl, p)| { let est = pl.seconds; let rows = pl.rows; *plan.borrow_mut() = Some((pl, p)); (s, est, Some(rows)) })
@@ -778,9 +821,11 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
     { let generate = generate.clone(); app.on_generate(move || generate()); }
     // form builder: after every edit the old toolpath is stale, so recompute it (or show the bare design if the form is invalid)
     let after_edit = {
-        let (doc, scene, generate, redraw, weak) = (doc.clone(), scene.clone(), generate.clone(), redraw.clone(), weak.clone());
+        let (doc, scene, generate, redraw, weak, llast, ed) = (doc.clone(), scene.clone(), generate.clone(), redraw.clone(), weak.clone(), llast.clone(), ed.clone());
         Rc::new(move || {
             let Some(app) = weak.upgrade() else { return };
+            show_layer(&app, &doc.borrow(), &ed.borrow());
+            if push_layers(&app, &doc.borrow()) && app.get_machine() == 1 { refresh_laser(&app, &llast); }
             if app.get_valid() { generate(); } else {
                 let d = doc.borrow(); let mut s = Scene::empty(d.size); s.design = d.design.clone(); *scene.borrow_mut() = s; redraw();
             }
@@ -826,7 +871,7 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
                   Some(i) => {
                       let mut e = ed.borrow_mut(); let d = doc.borrow();
                       if !e.sel.contains(&i) { if additive { e.sel.push(i) } else { e.sel = vec![i] } }
-                      show_edit(&app, &e, "");
+                      show_edit(&app, &e, ""); show_layer(&app, &d, &e);
                       Drag::Shapes { before: d.shapes.clone(), orig: originals(&d.shapes, &e.sel), kind: Kind::Move { start: down_mm }, changed: false }
                   }
                   None => Drag::Pan { last: down },
@@ -868,7 +913,7 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
           let finished = std::mem::replace(&mut *drag.borrow_mut(), Drag::Idle);
           match finished {
               Drag::Pending { down_mm, additive, .. } => {
-                  { let d = doc.borrow(); let mut e = ed.borrow_mut(); click_select(&d.shapes, &mut e.sel, down_mm, additive); show_edit(&app, &e, ""); }
+                  { let d = doc.borrow(); let mut e = ed.borrow_mut(); click_select(&d.shapes, &mut e.sel, down_mm, additive); show_edit(&app, &e, ""); show_layer(&app, &d, &e); }
                   redraw();
               }
               Drag::Shapes { before, changed, .. } => {
@@ -891,6 +936,11 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
       app.on_edit_delete(move || {
           let Some(app) = weak.upgrade() else { return };
           if delete_selected(&mut doc.borrow_mut(), &mut ed.borrow_mut()) { show_edit(&app, &ed.borrow(), "Gelöscht"); after(); }
+      }); }
+    { let (doc, ed, after, weak) = (doc.clone(), ed.clone(), after_edit.clone(), weak.clone());
+      app.on_set_layer(move |l| {
+          let Some(app) = weak.upgrade() else { return };
+          if set_layer_selected(&mut doc.borrow_mut(), &mut ed.borrow_mut(), l as u8) { show_edit(&app, &ed.borrow(), &format!("Ebene {}", l + 1)); after(); }
       }); }
     for redo in [false, true] {
         let (doc, ed, after, weak) = (doc.clone(), ed.clone(), after_edit.clone(), weak.clone());
@@ -960,13 +1010,13 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
     if app.get_machine() == 1 { refresh_laser(&app, &llast); } else { refresh(&app, &last); }
     show_edit(&app, &ed.borrow(), "");
     redraw();
-    if let Some(window) = sim { return simulate(&app, &window, &view, &doc, &ed, &drag); }
+    if let Some(window) = sim { return simulate(&app, &window, &view, &doc, &ed, &drag, &plan); }
     app.run().unwrap();
 }
 
 
 /// `--simulate`: drive the real window with scripted pointer events (no mouse needed) and check what happened.
-fn simulate(app: &App, window: &Rc<MinimalSoftwareWindow>, view: &Rc<RefCell<View>>, doc: &Rc<RefCell<Doc>>, ed: &Rc<RefCell<Editor>>, drag: &Rc<RefCell<Drag>>) {
+fn simulate(app: &App, window: &Rc<MinimalSoftwareWindow>, view: &Rc<RefCell<View>>, doc: &Rc<RefCell<Doc>>, ed: &Rc<RefCell<Editor>>, drag: &Rc<RefCell<Drag>>, plan: &Rc<RefCell<Option<(laser::LaserPlan, laser::LParams)>>>) {
     use slint::platform::{PointerEventButton, WindowEvent};
     use slint::LogicalPosition;
     let _ = drag;
@@ -1062,6 +1112,16 @@ fn simulate(app: &App, window: &Rc<MinimalSoftwareWindow>, view: &Rc<RefCell<Vie
     check("fill mode hatches the shapes", app.get_gcode_ready() && app.get_segments().parse::<usize>().unwrap_or(0) > 50);
     app.set_l_angle("200".into()); app.invoke_fields_changed(); settle();
     check("a bad hatch angle is caught in fill mode", !app.get_valid());
+    app.set_l_angle("0".into()); app.set_l_mode(0); app.invoke_fields_changed(); settle(); app.invoke_generate(); settle();
+    ed.borrow_mut().sel = vec![0]; app.invoke_set_layer(1); settle();
+    check("a shape can be put on layer 2; its fields show up", doc.borrow().shapes.shapes[0].layer == 1 && app.get_l_used().row_data(1) == Some(true));
+    app.invoke_generate(); settle();
+    check("a layered job is planned", app.get_gcode_ready() && plan.borrow().as_ref().map_or(false, |(pl, _)| pl.parts.len() == 2));
+    app.set_l_power2("abc".into()); app.invoke_fields_changed(); settle();
+    check("a bad layer 2 value blocks the job", !app.get_valid() && app.get_l_bad().row_data(11) == Some(true));
+    app.invoke_laser_reset(11); app.invoke_fields_changed(); settle();
+    app.invoke_edit_undo(); settle();
+    check("undo takes the shape off layer 2 again", doc.borrow().shapes.shapes[0].layer == 0 && app.get_l_used().row_data(1) == Some(false) && app.get_valid());
     println!("{}", if ok { "alle Prüfungen bestanden" } else { "FEHLER" });
     if !ok { std::process::exit(1); }
 }

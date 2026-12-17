@@ -160,6 +160,12 @@ pub fn build_gcode(tp: &Value, cfg: &Map<String, Value>, job: &Job) -> String {
     let lines = if job.head_type == "laser" {
         if job.grbl { parse_grbl_laser(tp, cfg) } else { multi_pass(parse_lines(tp, cfg), cfg) }
     } else { parse_lines(tp, cfg) };
+    build_gcode_with_body(tp, cfg, job, lines)
+}
+
+/// Header plus a body that was already made: used when several toolpaths (laser layers with their own power, speed and
+/// passes) are joined into one file. `tp` supplies the header values (bounding box, time), `cfg` the speed and power shown.
+pub fn build_gcode_with_body(tp: &Value, cfg: &Map<String, Value>, job: &Job, lines: Vec<String>) -> String {
     let pos = |k: &str| tp.get(k).and_then(num).unwrap_or(0.0);
     let (px, py, rb) = (pos("positionX"), pos("positionY"), pos("rotationB"));
     let bb = |m: &str, a: &str| tp["boundingBox"][m][a].as_f64().unwrap_or(0.0);

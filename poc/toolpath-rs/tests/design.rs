@@ -97,7 +97,7 @@ fn slivers_are_dropped_and_counted() {
 
 #[test]
 fn open_paths_are_refused() {
-    let open = Shape { rings: vec![vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)]], closed: false };
+    let open = Shape { rings: vec![vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)]], closed: false, layer: 0 };
     assert!(combine(&open, &Shape::rect(0.0, 0.0, 5.0, 5.0), Op::Union).unwrap_err().contains("Offene Pfade"));
 }
 
@@ -237,4 +237,18 @@ fn partly_overlapping_shapes_stay_separate_after_a_save_and_load() {
     areas.sort();
     assert_eq!(areas[0], 600);
     assert!((areas[1] as f64 - (1600.0 - std::f64::consts::PI * 25.0)).abs() < 1.5, "plate with the circle as a hole: {areas:?}");
+}
+
+#[test]
+fn layers_survive_moves_and_operations() {
+    let mut d = Design { size: (100.0, 100.0), shapes: vec![Shape::rect(0.0, 0.0, 20.0, 20.0), Shape::rect(5.0, 0.0, 20.0, 20.0), Shape::rect(40.0, 0.0, 10.0, 10.0)] };
+    d.set_layer(&[0, 1], 2);
+    d.set_layer(&[2], 1);
+    assert_eq!(d.shapes[2].translate(1.0, 1.0).layer, 1);
+    d.apply(Op::Union, &[0, 1]).unwrap();
+    assert_eq!(d.shapes.len(), 2);
+    assert_eq!(d.shapes[0].layer, 2, "the union keeps the first picked shape's layer");
+    assert_eq!(d.shapes[1].layer, 1);
+    d.set_layer(&[0], 9);
+    assert_eq!(d.shapes[0].layer, 2, "layers are 0..=2");
 }

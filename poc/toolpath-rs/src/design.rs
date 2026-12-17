@@ -18,7 +18,8 @@ pub enum Op { Union, Subtract, Intersect, Xor }
 
 /// A shape: closed rings that together form an area (even-odd: a ring inside a ring is a hole), or one open path.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Shape { pub rings: Vec<Vec<Pt>>, pub closed: bool }
+pub struct Shape { pub rings: Vec<Vec<Pt>>, pub closed: bool, /// Laser layer 0..=2 (own power, speed and passes); kept by moves and by operations (the first picked shape decides).
+    pub layer: u8 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Design { pub size: Pt, pub shapes: Vec<Shape> }
@@ -70,7 +71,7 @@ fn group_rings(rings: Vec<Vec<Pt>>) -> (Vec<Shape>, usize) {
     let (rings, dropped): (Vec<_>, Vec<_>) = rings.into_iter().partition(|r| r.len() >= 3 && ring_area(r).abs() >= MIN_AREA);
     let depth = nesting_depths(&rings);
     let mut shapes: Vec<(usize, Shape)> = vec![]; // index of the outer ring, shape
-    for (i, r) in rings.iter().enumerate() { if depth[i] % 2 == 0 { shapes.push((i, Shape { rings: vec![r.clone()], closed: true })); } }
+    for (i, r) in rings.iter().enumerate() { if depth[i] % 2 == 0 { shapes.push((i, Shape { rings: vec![r.clone()], closed: true, layer: 0 })); } }
     for (i, r) in rings.iter().enumerate() {
         if depth[i] % 2 == 1 {
             // the smallest outer ring that contains this hole
@@ -82,7 +83,7 @@ fn group_rings(rings: Vec<Vec<Pt>>) -> (Vec<Shape>, usize) {
 }
 
 impl Shape {
-    pub fn polygon(pts: Vec<Pt>) -> Shape { Shape { rings: vec![pts], closed: true } }
+    pub fn polygon(pts: Vec<Pt>) -> Shape { Shape { rings: vec![pts], closed: true, layer: 0 } }
     pub fn rect(cx: f64, cy: f64, w: f64, h: f64) -> Shape {
         let (x, y) = (w / 2.0, h / 2.0);
         Shape::polygon(vec![(cx - x, cy - y), (cx + x, cy - y), (cx + x, cy + y), (cx - x, cy + y)])
@@ -119,7 +120,7 @@ impl Shape {
     }
     /// Is the point inside the area (even-odd over all rings)? Open paths contain nothing.
     pub fn hit(&self, p: Pt) -> bool { self.closed && self.rings.iter().filter(|r| contains(r, p)).count() % 2 == 1 }
-    pub fn map(&self, f: impl Fn(Pt) -> Pt) -> Shape { Shape { rings: self.rings.iter().map(|r| r.iter().map(|p| f(*p)).collect()).collect(), closed: self.closed } }
+    pub fn map(&self, f: impl Fn(Pt) -> Pt) -> Shape { Shape { rings: self.rings.iter().map(|r| r.iter().map(|p| f(*p)).collect()).collect(), closed: self.closed, layer: self.layer } }
     pub fn translate(&self, dx: f64, dy: f64) -> Shape { self.map(|p| (p.0 + dx, p.1 + dy)) }
     pub fn scale(&self, about: Pt, sx: f64, sy: f64) -> Shape { self.map(|p| (about.0 + (p.0 - about.0) * sx, about.1 + (p.1 - about.1) * sy)) }
     pub fn rotate(&self, about: Pt, degrees: f64) -> Shape {
@@ -162,7 +163,7 @@ impl Design {
     /// Group flattened subpaths (as the toolpath code sees them) into shapes. Open subpaths stay single open shapes.
     pub fn from_subpaths(size: Pt, subs: Vec<(Vec<Pt>, bool)>) -> Design {
         let mut closed = vec![]; let mut shapes = vec![];
-        for (pts, c) in subs { if c && pts.len() >= 3 { closed.push(pts); } else if pts.len() >= 2 { shapes.push(Shape { rings: vec![pts], closed: false }); } }
+        for (pts, c) in subs { if c && pts.len() >= 3 { closed.push(pts); } else if pts.len() >= 2 { shapes.push(Shape { rings: vec![pts], closed: false, layer: 0 }); } }
         let (mut g, _) = group_rings(closed);
         g.extend(shapes);
         Design { size, shapes: g }
@@ -209,10 +210,12 @@ impl Design {
         let mut acc = vec![self.shapes[picked[0]].clone()];
         let mut dropped = 0;
         for &i in &picked[1..] {
-            let merged = Shape { rings: acc.iter().flat_map(|s| s.rings.clone()).collect(), closed: true };
+            let merged = Shape { rings: acc.iter().flat_map(|s| s.rings.clone()).collect(), closed: true, layer: self.shapes[picked[0]].layer };
             let (r, d) = combine(&merged, &self.shapes[i], op)?;
             dropped += d; acc = r;
         }
+        let base_layer = self.shapes[picked[0]].layer;
+        for s in &mut acc { s.layer = base_layer; }
         let report = Report { slivers_dropped: dropped, result_shapes: acc.len() };
         let first = *picked.iter().min().unwrap();
         let mut rest: Vec<Shape> = vec![];
@@ -225,6 +228,9 @@ impl Design {
         self.shapes = before;
         Ok(report)
     }
+
+    /// Put the shapes at `picked` on laser layer `layer` (0..=2).
+    pub fn set_layer(&mut self, picked: &[usize], layer: u8) { for &i in picked { if let Some(s) = self.shapes.get_mut(i) { s.layer = layer.min(2); } } }
 
     /// The topmost (last drawn) shape under the point.
     pub fn pick(&self, p: Pt) -> Option<usize> { (0..self.shapes.len()).rev().find(|&i| self.shapes[i].hit(p)) }

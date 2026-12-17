@@ -8,9 +8,9 @@ use serde_json::{json, Value};
 pub type Pt = (f64, f64);
 pub type Seg = (Pt, Pt);
 
-/// Field order: power, speed, passes, focus step per pass, line interval, threshold, image width, centre X, centre Y, hatch angle.
-pub const NAMES: [&str; 11] = ["Leistung", "Geschwindigkeit", "Durchgänge", "Fokus je Durchgang", "Linienabstand", "Schwellwert", "Bildbreite", "Mitte X", "Mitte Y", "Winkel", "Rasterweite"];
-pub type Errs = [Option<String>; 11];
+/// Field order (the last six belong to laser layers 2 and 3, power, speed, passes each): power, speed, passes, focus step per pass, line interval, threshold, image width, centre X, centre Y, hatch angle.
+pub const NAMES: [&str; 17] = ["Leistung", "Geschwindigkeit", "Durchgänge", "Fokus je Durchgang", "Linienabstand", "Schwellwert", "Bildbreite", "Mitte X", "Mitte Y", "Winkel", "Rasterweite", "Leistung Ebene 2", "Geschwindigkeit Ebene 2", "Durchgänge Ebene 2", "Leistung Ebene 3", "Geschwindigkeit Ebene 3", "Durchgänge Ebene 3"];
+pub type Errs = [Option<String>; 17];
 
 /// The three laser modes: burn along lines, fill closed shapes with parallel lines, engrave an image.
 pub const LINE: i32 = 0;
@@ -29,13 +29,17 @@ pub struct LForm {
     pub img_mode: i32,
     /// 0 = dark burns, 1 = light burns
     pub invert: i32,
-    pub v: [String; 11],
+    pub v: [String; 17],
+    /// Which laser layers (1 to 3) hold shapes; only they show and check their fields.
+    pub layers_used: [bool; 3],
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LParams {
     pub power: f64, pub speed: f64, pub passes: usize, pub pass_depth: f64,
     pub interval: f64, pub threshold: f64, pub width: f64, pub x: f64, pub y: f64, pub angle: f64, pub cell: f64,
+    /// Layers 2 and 3: (power %, speed mm/min, passes)
+    pub layers: [(f64, f64, usize); 2],
 }
 
 fn num(s: &str, min: f64, max: f64, unit: &str) -> Result<f64, String> {
@@ -51,12 +55,13 @@ fn whole(s: &str, min: usize, max: usize) -> Result<usize, String> {
 
 /// Which fields apply: the line interval for fill and image, the hatch angle only for fill, width and position only for
 /// an image, the threshold only for black and white, the focus step only with more than one pass.
-pub fn visible(mode: i32, img_mode: i32, many_passes: bool) -> [bool; 11] {
-    [true, true, true, many_passes, mode != LINE, mode == IMAGE && img_mode == 0, mode == IMAGE, mode == IMAGE, mode == IMAGE, mode == FILL, mode == IMAGE && img_mode == 2]
+pub fn visible(mode: i32, img_mode: i32, many_passes: bool, used: [bool; 3]) -> [bool; 17] {
+    let l = |k: usize| mode == LINE && used[k];
+    [true, true, true, many_passes, mode != LINE, mode == IMAGE && img_mode == 0, mode == IMAGE, mode == IMAGE, mode == IMAGE, mode == FILL, mode == IMAGE && img_mode == 2, l(1), l(1), l(1), l(2), l(2), l(2)]
 }
 
 pub fn validate(f: &LForm) -> Result<LParams, Errs> {
-    let vis = visible(f.mode, f.img_mode, whole(&f.v[2], 1, 20).map_or(false, |n| n > 1));
+    let vis = visible(f.mode, f.img_mode, whole(&f.v[2], 1, 20).map_or(false, |n| n > 1), f.layers_used);
     let mut e: Errs = Default::default();
     let mut v = |i: usize, r: Result<f64, String>, d: f64| -> f64 { match r { Ok(x) => x, Err(m) => { if vis[i] { e[i] = Some(m); } d } } };
     let power = v(0, num(&f.v[0], 1.0, 100.0, " %"), 0.0);
@@ -70,9 +75,14 @@ pub fn validate(f: &LForm) -> Result<LParams, Errs> {
     let y = v(8, num(&f.v[8], -400.0, 400.0, " mm"), 0.0);
     let angle = v(9, num(&f.v[9], 0.0, 179.0, "°"), 0.0);
     let cell = v(10, num(&f.v[10], 0.2, 10.0, " mm"), 1.0);
+    let mut layers = [(0.0, 0.0, 1usize); 2];
+    for k in 0..2 {
+        let b = 11 + 3 * k;
+        layers[k] = (v(b, num(&f.v[b], 1.0, 100.0, " %"), 0.0), v(b + 1, num(&f.v[b + 1], 10.0, 6000.0, " mm/min"), 0.0), v(b + 2, whole(&f.v[b + 2], 1, 20).map(|n| n as f64), 1.0) as usize);
+    }
     if vis[10] && e[10].is_none() && e[4].is_none() && cell < 2.0 * interval { e[10] = Some("mindestens doppelt so groß wie der Linienabstand".into()); }
     if e.iter().any(|x| x.is_some()) { return Err(e); }
-    Ok(LParams { power, speed, passes, pass_depth, interval, threshold, width, x, y, angle, cell })
+    Ok(LParams { power, speed, passes, pass_depth, interval, threshold, width, x, y, angle, cell, layers })
 }
 
 /// A bitmap of what an image burns, placed on the canvas. Row 0 is the top of the image.
@@ -80,7 +90,13 @@ pub fn validate(f: &LForm) -> Result<LParams, Errs> {
 pub struct Bitmap { pub burn: Vec<bool>, pub nx: usize, pub ny: usize, pub rect: (f64, f64, f64, f64) }
 
 #[derive(Clone, Debug)]
-pub struct LaserPlan { pub tp: Value, pub cuts: Vec<Seg>, pub rapids: Vec<Seg>, pub bitmap: Option<Bitmap>, pub seconds: f64, pub rows: usize }
+pub struct LaserPlan { pub tp: Value, pub cuts: Vec<Seg>, pub rapids: Vec<Seg>, pub bitmap: Option<Bitmap>, pub seconds: f64, pub rows: usize,
+    /// Several layers with their own power, speed and passes: one toolpath each, in layer order. Empty for a single toolpath.
+    pub parts: Vec<Part> }
+
+/// One layer of a layered job.
+#[derive(Clone, Debug)]
+pub struct Part { pub layer: usize, pub tp: Value, pub power: f64, pub speed: f64, pub passes: usize }
 
 /// The moves of a laser toolpath: G1 with the laser on are burns, G0 and G1 with S0 are travel.
 pub fn segments(tp: &Value) -> (Vec<Seg>, Vec<Seg>) {
@@ -109,7 +125,34 @@ pub fn plan_vector(svg: &str, size: Pt, p: &LParams) -> Result<LaserPlan, String
     let (cuts, rapids) = segments(&tp);
     if cuts.is_empty() { return Err("Keine Linien zum Brennen gefunden".into()); }
     let seconds = passes_time(&tp, p);
-    Ok(LaserPlan { tp, cuts, rapids, bitmap: None, seconds, rows: 0 })
+    Ok(LaserPlan { tp, cuts, rapids, bitmap: None, seconds, rows: 0, parts: vec![] })
+}
+
+/// Line mode with several layers: `svgs` holds one SVG per used layer (layer number 0 to 2). Layer 0 takes the main
+/// fields, layers 1 and 2 their own power, speed and passes. The layers run in order, each as its own toolpath.
+pub fn plan_layers(svgs: &[(usize, String)], size: Pt, p: &LParams) -> Result<LaserPlan, String> {
+    let mut parts = vec![];
+    let (mut cuts, mut rapids, mut seconds) = (vec![], vec![], 0.0);
+    for (layer, svg) in svgs {
+        let mut q = p.clone();
+        if *layer > 0 { let (pw, sp, ps) = p.layers[layer - 1]; q.power = pw; q.speed = sp; q.passes = ps; }
+        let plan = plan_vector(svg, size, &q).map_err(|e| format!("Ebene {}: {e}", layer + 1))?;
+        cuts.extend(plan.cuts); rapids.extend(plan.rapids); seconds += plan.seconds;
+        parts.push(Part { layer: *layer, tp: plan.tp, power: q.power, speed: q.speed, passes: q.passes });
+    }
+    if parts.is_empty() { return Err("Keine Linien zum Brennen gefunden".into()); }
+    // header values: bounding box of all layers, total time (the passes are already in it)
+    let mut tp = parts[0].tp.clone();
+    for k in ["x", "y"] {
+        for part in &parts {
+            for (m, pick) in [("min", f64::min as fn(f64, f64) -> f64), ("max", f64::max)] {
+                let v = pick(tp["boundingBox"][m][k].as_f64().unwrap_or(0.0), part.tp["boundingBox"][m][k].as_f64().unwrap_or(0.0));
+                tp["boundingBox"][m][k] = json!(v);
+            }
+        }
+    }
+    tp["estimatedTime"] = json!(seconds);
+    Ok(LaserPlan { tp, cuts, rapids, bitmap: None, seconds, rows: 0, parts })
 }
 
 /// Parallel hatch lines inside closed shapes. `shapes` holds the rings of each shape; inside a shape the even-odd rule
@@ -185,7 +228,7 @@ pub fn plan_image(img: &image::DynamicImage, p: &LParams, img_mode: i32, invert:
     let (w, h) = (nx as f64 * p.interval, ny as f64 * p.interval);
     let rows = tp["data"].as_array().map_or(0, |d| d.iter().filter(|c| c.get("G").and_then(|g| g.as_u64()) == Some(1) && c.get("Y").is_some()).count());
     let seconds = passes_time(&tp, p);
-    Ok(LaserPlan { tp, cuts: vec![], rapids: vec![], bitmap: Some(Bitmap { burn, nx, ny, rect: (p.x - w / 2.0, p.y - h / 2.0, p.x + w / 2.0, p.y + h / 2.0) }), seconds, rows })
+    Ok(LaserPlan { tp, cuts: vec![], rapids: vec![], bitmap: Some(Bitmap { burn, nx, ny, rect: (p.x - w / 2.0, p.y - h / 2.0, p.x + w / 2.0, p.y + h / 2.0) }), seconds, rows, parts: vec![] })
 }
 
 /// Width and height of what the laser covers, in mm.
@@ -207,6 +250,7 @@ pub fn too_big(plan: &LaserPlan) -> Option<String> {
 /// The G-code file for the Snapmaker 2.0 A350 with the 10 W laser (Marlin flavour). The work origin is the middle of
 /// the document: put the laser there when you set the work origin on the machine.
 pub fn gcode(plan: &LaserPlan, p: &LParams, note: &str) -> String {
+    if !plan.parts.is_empty() { return gcode_layers(plan, p, note); }
     let cfg = json!({"jogSpeed": 3000, "workSpeed": p.speed, "plungeSpeed": 800, "dwellTime": 5, "fixedPowerEnabled": true, "fixedPower": p.power,
         "multiPassEnabled": true, "multiPasses": p.passes, "initialHeightOffset": 0, "multiPassDepth": p.pass_depth, "pathType": "path", "movementMode": "greyscale-line"});
     let job = Job { head_type: "laser".into(), tool_head: "LASER_10000mW".into(), series: "Snapmaker 2.0 A350".into(), grbl: false, work_size: BED,
@@ -215,10 +259,31 @@ pub fn gcode(plan: &LaserPlan, p: &LParams, note: &str) -> String {
     build_gcode(&plan.tp, cfg.as_object().unwrap(), &job)
 }
 
+/// Layers in one file: each layer's body (with its own speed, power and multi-pass) after one header.
+fn gcode_layers(plan: &LaserPlan, p: &LParams, note: &str) -> String {
+    use luban_toolpath_poc::gcode::{build_gcode_with_body, multi_pass, parse_lines};
+    let mut body: Vec<String> = vec![];
+    for part in &plan.parts {
+        let cfg = json!({"jogSpeed": 3000, "workSpeed": part.speed, "plungeSpeed": 800, "dwellTime": 5, "fixedPowerEnabled": true, "fixedPower": part.power,
+            "multiPassEnabled": true, "multiPasses": part.passes, "initialHeightOffset": 0, "multiPassDepth": p.pass_depth, "pathType": "path", "movementMode": "greyscale-line"});
+        let cfg = cfg.as_object().unwrap();
+        body.push(format!("; Layer {}: power {} %, speed {} mm/min, {} pass(es)", part.layer + 1, part.power, part.speed, part.passes));
+        body.extend(multi_pass(parse_lines(&part.tp, cfg), cfg));
+    }
+    // the header shows the strongest power and the highest speed of all layers; the multi-pass count is already in the body
+    let power = plan.parts.iter().map(|x| x.power).fold(0.0, f64::max);
+    let speed = plan.parts.iter().map(|x| x.speed).fold(0.0, f64::max);
+    let cfg = json!({"jogSpeed": 3000, "workSpeed": speed, "fixedPowerEnabled": true, "fixedPower": power, "multiPassEnabled": false, "movementMode": "greyscale-line"});
+    let job = Job { head_type: "laser".into(), tool_head: "LASER_10000mW".into(), series: "Snapmaker 2.0 A350".into(), grbl: false, work_size: BED,
+        origin: "center".into(), thumbnail: None,
+        trailer: vec![format!(";{note}"), ";NOT VERIFIED ON A MACHINE: first run on scrap, supervised, low power".into(), format!(";{} layers, run in order", plan.parts.len()), "".into()] };
+    build_gcode_with_body(&plan.tp, cfg.as_object().unwrap(), &job, body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn form(mode: i32) -> LForm { LForm { mode, img_mode: 0, invert: 0, v: ["60", "800", "1", "0", "0.1", "128", "40", "0", "0", "0", "1"].map(String::from) } }
+    fn form(mode: i32) -> LForm { LForm { mode, img_mode: 0, invert: 0, v: ["60", "800", "1", "0", "0.1", "128", "40", "0", "0", "0", "1", "40", "600", "1", "20", "400", "2"].map(String::from), layers_used: [true, false, false] } }
     fn dark_square() -> image::DynamicImage {
         let mut im = image::RgbImage::from_pixel(20, 10, image::Rgb([255, 255, 255]));
         for y in 2..8 { for x in 4..16 { im.put_pixel(x, y, image::Rgb([0, 0, 0])); } }
@@ -243,9 +308,9 @@ mod tests {
         f.v[0] = "101".into(); assert!(validate(&f).is_err());
         let mut f = form(IMAGE); f.v[6] = "321".into(); assert!(validate(&f).is_err(), "wider than the bed");
         f.v[6] = "NaN".into(); assert!(validate(&f).is_err());
-        assert_eq!(visible(LINE, 0, false), [true, true, true, false, false, false, false, false, false, false, false]);
-        assert_eq!(visible(IMAGE, 1, true), [true, true, true, true, true, false, true, true, true, false, false]);
-        assert_eq!(visible(FILL, 0, false), [true, true, true, false, true, false, false, false, false, true, false]);
+        assert_eq!(visible(LINE, 0, false, [true, false, false]), [true, true, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false]);
+        assert_eq!(visible(IMAGE, 1, true, [true, true, true]), [true, true, true, true, true, false, true, true, true, false, false, false, false, false, false, false, false]);
+        assert_eq!(visible(FILL, 0, false, [true, true, false]), [true, true, true, false, true, false, false, false, false, true, false, false, false, false, false, false, false]);
     }
     #[test]
     fn a_vector_plan_burns_the_lines_and_the_power_reaches_the_file() {
@@ -289,6 +354,26 @@ mod tests {
         let inv = plan_image(&dark_square(), &p, 0, 1).unwrap().bitmap.unwrap();
         let total = inv.burn.iter().filter(|&&x| x).count() + b.burn.iter().filter(|&&x| x).count();
         assert!((total as f64 / b.burn.len() as f64 - 1.0).abs() < 0.01, "light and dark burns are complements: {total}");
+    }
+    #[test]
+    fn layers_run_in_order_each_with_its_own_power_speed_and_passes() {
+        use luban_toolpath_poc::design::{Design, Shape};
+        let mut f = form(LINE); f.v[11] = "40".into(); f.v[12] = "600".into(); f.v[13] = "2".into(); f.layers_used = [true, true, false];
+        let p = validate(&f).unwrap();
+        let svg = |sh: Shape| Design { size: (100.0, 100.0), shapes: vec![sh] }.to_svg();
+        let plan = plan_layers(&[(0, svg(Shape::rect(-20.0, 0.0, 10.0, 10.0))), (1, svg(Shape::rect(20.0, 0.0, 10.0, 10.0)))], (100.0, 100.0), &p).unwrap();
+        assert_eq!(plan.parts.len(), 2);
+        let g = gcode(&plan, &p, "t");
+        let (a, b) = (g.find("; Layer 1: power 60 %, speed 800 mm/min, 1 pass").unwrap(), g.find("; Layer 2: power 40 %, speed 600 mm/min, 2 pass").unwrap());
+        assert!(a < b, "layer 1 first");
+        assert_eq!(g.matches("S153").count(), 1, "layer 1 burns at 60 % once");
+        assert_eq!(g.matches("S102").count(), 2, "layer 2 burns at 40 % in two passes");
+        assert!(g.contains("F800") && g.contains("F600"));
+        assert!(g.contains("2 layers") && g.contains("NOT VERIFIED"));
+        assert!(plan.seconds > 0.0 && !plan.cuts.is_empty());
+        // an unused layer's bad field does not block the form
+        let mut f2 = form(LINE); f2.v[11] = "999".into(); assert!(validate(&f2).is_ok());
+        f2.layers_used = [true, true, false]; assert!(validate(&f2).is_err());
     }
     #[test]
     fn halftone_burns_dots_and_checks_the_cell_width() {
