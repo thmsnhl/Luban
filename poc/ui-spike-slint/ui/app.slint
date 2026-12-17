@@ -140,9 +140,12 @@ export component App inherits Window {
     in property <image> preview;
     in property <string> draw-time: "";
     callback canvas-scroll(float, float, float);   // delta-y, x, y
-    callback canvas-drag(float, float);            // dx, dy
     callback canvas-size(length, length);
-    callback canvas-click(float, float, bool);     // x, y, add to selection
+    callback canvas-down(float, float, bool);      // x, y, add to selection
+    callback canvas-move(float, float, bool);      // x, y, button held
+    callback canvas-up(float, float);
+    in property <int> cursor: 0;                   // 0 arrow, 1 move, 2 diagonal down, 3 diagonal up, 4 horizontal, 5 vertical, 6 grab
+    in-out property <bool> snap: true;
     callback edit-op(int);                         // 0 union, 1 subtract, 2 intersect, 3 xor
     callback edit-delete();
     callback add-shape();
@@ -230,21 +233,15 @@ export component App inherits Window {
                     changed width => { root.canvas-size(self.width, self.height); }
                     changed height => { root.canvas-size(self.width, self.height); } }
                 canvas-ta := TouchArea {
-                    property <length> last-x; property <length> last-y;
-                    property <length> press-x; property <length> press-y;
-                    property <bool> dragging;
+                    mouse-cursor: root.cursor == 1 ? MouseCursor.move : root.cursor == 2 ? MouseCursor.nwse-resize : root.cursor == 3 ? MouseCursor.nesw-resize
+                        : root.cursor == 4 ? MouseCursor.ew-resize : root.cursor == 5 ? MouseCursor.ns-resize : root.cursor == 6 ? MouseCursor.grab : MouseCursor.default;
                     pointer-event(e) => {
-                        if (e.kind == PointerEventKind.down) { self.press-x = self.mouse-x; self.press-y = self.mouse-y; self.last-x = self.mouse-x; self.last-y = self.mouse-y; self.dragging = false; }
-                        else if (e.kind == PointerEventKind.up && !self.dragging && e.button == PointerEventButton.left) {
-                            root.canvas-click(self.mouse-x / 1px, self.mouse-y / 1px, e.modifiers.shift || e.modifiers.control || e.modifiers.meta);
+                        if (e.button == PointerEventButton.left) {
+                            if (e.kind == PointerEventKind.down) { root.canvas-down(self.mouse-x / 1px, self.mouse-y / 1px, e.modifiers.shift || e.modifiers.control || e.modifiers.meta); }
+                            else if (e.kind == PointerEventKind.up) { root.canvas-up(self.mouse-x / 1px, self.mouse-y / 1px); }
                         }
                     }
-                    moved => {
-                        if (self.pressed) {
-                            if (!self.dragging && (Math.abs(self.mouse-x - self.press-x) > 4px || Math.abs(self.mouse-y - self.press-y) > 4px)) { self.dragging = true; self.last-x = self.mouse-x; self.last-y = self.mouse-y; }
-                            else if (self.dragging) { root.canvas-drag((self.mouse-x - self.last-x) / 1px, (self.mouse-y - self.last-y) / 1px); self.last-x = self.mouse-x; self.last-y = self.mouse-y; }
-                        }
-                    }
+                    moved => { root.canvas-move(self.mouse-x / 1px, self.mouse-y / 1px, self.pressed); }
                     scroll-event(e) => { root.canvas-scroll(e.delta-y / 1px, self.mouse-x / 1px, self.mouse-y / 1px); return accept; }
                 }
                 // form builder toolbar
@@ -255,6 +252,7 @@ export component App inherits Window {
                         ToolButton { text: "Abziehen"; enabled: root.sel-count >= 2; clicked => { root.edit-op(1); } }
                         ToolButton { text: "Schnittmenge"; enabled: root.sel-count >= 2; clicked => { root.edit-op(2); } }
                         ToolButton { text: "Ausschluss"; enabled: root.sel-count >= 2; clicked => { root.edit-op(3); } }
+                        ToolButton { text: root.snap ? "Einrasten: an" : "Einrasten: aus"; clicked => { root.snap = !root.snap; } }
                         ToolButton { text: "Löschen"; enabled: root.sel-count >= 1; clicked => { root.edit-delete(); } }
                         ToolButton { text: "Rückgängig"; enabled: root.can-undo; clicked => { root.edit-undo(); } }
                         ToolButton { text: "Wiederholen"; enabled: root.can-redo; clicked => { root.edit-redo(); } }

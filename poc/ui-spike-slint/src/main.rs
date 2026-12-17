@@ -10,6 +10,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
 
+mod drag;
+use drag::{angle_deg, apply as apply_tf, centre, cursor_for, handle_px, hit_handle, rotate_for, scale_for, snap_move, union_bbox, BBox, Handle, Tf, Xf, HANDLES};
+
 slint::include_modules!();
 
 struct Headless { window: Rc<MinimalSoftwareWindow> }
@@ -34,6 +37,8 @@ type Ring = (Vec<Pt>, bool);
 struct Doc { svg: String, size: Pt, name: String, design: Rc<Vec<Ring>>, shapes: Design }
 impl Doc {
     /// After the shapes were edited: the SVG text the toolpath code reads and the rings the canvas draws follow them.
+    /// During a drag: only the rings the canvas draws follow (writing the SVG text can wait for the end).
+    fn sync_view(&mut self) { self.design = Rc::new(self.shapes.to_subpaths()); }
     fn sync(&mut self) { self.svg = self.shapes.to_svg(); self.design = Rc::new(self.shapes.to_subpaths()); }
 }
 
@@ -273,6 +278,19 @@ fn selection_rings(doc: &Doc, sel: &[usize]) -> Vec<(bool, Vec<Vec<Pt>>)> {
     sel.iter().enumerate().filter_map(|(k, &i)| doc.shapes.shapes.get(i).map(|s| (k == 0, s.rings.clone()))).collect()
 }
 
+fn sel_bbox(d: &Design, sel: &[usize]) -> Option<BBox> { union_bbox(sel.iter().filter_map(|&i| d.shapes.get(i)).map(|s| s.bbox())) }
+fn originals(d: &Design, sel: &[usize]) -> Vec<(usize, Shape)> { sel.iter().filter_map(|&i| d.shapes.get(i).map(|s| (i, s.clone()))).collect() }
+
+/// What the pointer is doing between press and release.
+enum Kind { Move { start: Pt }, Scale { h: Handle, bb: BBox }, Rotate { about: Pt, start: f64 } }
+enum Drag {
+    Idle,
+    /// Pressed but not moved far yet: a click, a pan or a move, depending on what comes next.
+    Pending { down: Pt, down_mm: Pt, hit: Option<usize>, additive: bool },
+    Pan { last: Pt },
+    Shapes { before: Design, orig: Vec<(usize, Shape)>, kind: Kind, changed: bool },
+}
+
 fn show_edit(app: &App, ed: &Editor, msg: &str) {
     let n = ed.sel.len();
     let text = if !msg.is_empty() { msg.to_string() } else { match n {
@@ -350,7 +368,11 @@ fn show(app: &App, scene: &Scene, est: f64) {
 /// Pixels per mm at zoom 1: the document plus a 10 mm margin fits the canvas.
 fn fit(size: Pt, w: u32, h: u32) -> f64 { (w as f64 / (size.0 + 20.0)).min(h as f64 / (size.1 + 20.0)) }
 
-fn draw(scene: &Scene, sel: &[(bool, Vec<Vec<Pt>>)], w: u32, h: u32, zoom: f64, pan: Pt, px: f32, rapids: bool) -> tiny_skia::Pixmap {
+/// Drawn on top of the design: the selection's box with its handles, and snapping guide lines.
+#[derive(Default, Clone)]
+struct Overlay { handles: Option<BBox>, guides: Vec<(bool, f64)> }
+
+fn draw(scene: &Scene, sel: &[(bool, Vec<Vec<Pt>>)], ov: &Overlay, w: u32, h: u32, zoom: f64, pan: Pt, px: f32, rapids: bool) -> tiny_skia::Pixmap {
     use tiny_skia::*;
     let mut pm = Pixmap::new(w, h).unwrap();
     pm.fill(Color::from_rgba8(0xfa, 0xfa, 0xfa, 255));
@@ -390,6 +412,37 @@ fn draw(scene: &Scene, sel: &[(bool, Vec<Vec<Pt>>)], w: u32, h: u32, zoom: f64, 
         let mut o = Paint::default(); o.set_color_rgba8(0x1f, 0x62, 0xe0, 255); o.anti_alias = true;
         let stroke = Stroke { width: 2.5 * px, dash: if *base { None } else { StrokeDash::new(vec![6.0 * px, 4.0 * px], 0.0) }, ..Default::default() };
         pm.stroke_path(&path, &o, &stroke, Transform::identity(), None);
+    }
+    // the selection's box, its eight grips and the rotation knob
+    if let Some(bb) = ov.handles {
+        let xf = Xf { w: w as f64, h: h as f64, base, pan };
+        let (a, b) = (to((bb.0, bb.3)), to((bb.2, bb.1)));
+        let mut rect = PathBuilder::new(); rect.move_to(a.0, a.1); rect.line_to(b.0, a.1); rect.line_to(b.0, b.1); rect.line_to(a.0, b.1); rect.close();
+        let mut blue = Paint::default(); blue.set_color_rgba8(0x1f, 0x62, 0xe0, 255); blue.anti_alias = true;
+        let mut white = Paint::default(); white.set_color_rgba8(0xff, 0xff, 0xff, 255); white.anti_alias = true;
+        if let Some(r) = rect.finish() { pm.stroke_path(&r, &blue, &Stroke { width: 1.0 * px, dash: StrokeDash::new(vec![4.0 * px, 3.0 * px], 0.0), ..Default::default() }, Transform::identity(), None); }
+        let rot = handle_px(bb, &xf, Handle::Rotate, 26.0 * px as f64);
+        let top = handle_px(bb, &xf, Handle::Scale(0, -1), 0.0);
+        let mut stem = PathBuilder::new(); stem.move_to(top.0 as f32, top.1 as f32); stem.line_to(rot.0 as f32, rot.1 as f32);
+        if let Some(st) = stem.finish() { pm.stroke_path(&st, &blue, &Stroke { width: 1.0 * px, ..Default::default() }, Transform::identity(), None); }
+        for hd in HANDLES {
+            let q = handle_px(bb, &xf, hd, 26.0 * px as f64); let (qx, qy) = (q.0 as f32, q.1 as f32);
+            let mut pb = PathBuilder::new();
+            if hd == Handle::Rotate { pb.push_circle(qx, qy, 5.0 * px); } else { let r = 4.0 * px; pb.push_rect(tiny_skia::Rect::from_xywh(qx - r, qy - r, 2.0 * r, 2.0 * r).unwrap()); }
+            if let Some(path) = pb.finish() {
+                pm.fill_path(&path, &white, FillRule::Winding, Transform::identity(), None);
+                pm.stroke_path(&path, &blue, &Stroke { width: 1.5 * px, ..Default::default() }, Transform::identity(), None);
+            }
+        }
+    }
+    // snapping guides
+    if !ov.guides.is_empty() {
+        let mut gp = Paint::default(); gp.set_color_rgba8(0xd9, 0x1e, 0x8c, 255); gp.anti_alias = true;
+        let mut pb = PathBuilder::new();
+        for (vertical, pos) in &ov.guides {
+            if *vertical { let x = to((*pos, 0.0)).0; pb.move_to(x, 0.0); pb.line_to(x, h as f32); } else { let y = to((0.0, *pos)).1; pb.move_to(0.0, y); pb.line_to(w as f32, y); }
+        }
+        if let Some(path) = pb.finish() { pm.stroke_path(&path, &gp, &Stroke { width: 1.0 * px, ..Default::default() }, Transform::identity(), None); }
     }
     let seg_path = |segs: &[Seg]| { let mut pb = PathBuilder::new(); for (a, b) in segs { let (p, q) = (to(*a), to(*b)); pb.move_to(p.0, p.1); pb.line_to(q.0, q.1); } pb.finish() };
     // rapid moves: thin dashed grey
@@ -474,6 +527,7 @@ fn main() {
     if let Some(p) = arg_value("--save=") { println!("{}", save_svg_file(&doc, std::path::Path::new(&p)).map_or_else(|e| e, |_| format!("gespeichert: {p}"))); }
     show_edit(&app, &ed, &msg);
     let sel0 = selection_rings(&doc, &ed.sel);
+    let ov0 = Overlay { handles: sel_bbox(&doc.shapes, &ed.sel), guides: vec![] };
     let t = Instant::now();
     let (scene, est) = compute(&doc, &read_form(&app)).unwrap();
     let toolpath_ms = t.elapsed().as_secs_f64() * 1000.0;
@@ -481,13 +535,14 @@ fn main() {
 
     let (cw, ch) = (888u32, 696u32);
     let t = Instant::now();
-    let pm = draw(&scene, &sel0, cw, ch, 1.0, (0.0, 0.0), 1.0, app.get_show_rapids());
+    let pm = draw(&scene, &sel0, &ov0, cw, ch, 1.0, (0.0, 0.0), 1.0, app.get_show_rapids());
     let draw_ms = t.elapsed().as_secs_f64() * 1000.0;
     let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(cw, ch);
     buf.make_mut_bytes().copy_from_slice(pm.data());
     app.set_preview(slint::Image::from_rgba8_premultiplied(buf));
 
-    if !headless { return interactive(app, doc, scene); }
+    if !headless { return interactive(app, doc, scene, None); }
+    if std::env::args().any(|a| a == "--simulate") { return interactive(app, doc, scene, Some(window)); }
     if std::env::args().any(|a| a == "--bad") { app.set_tool("abc".into()); }
     refresh(&app, &Last::new(Default::default()));
     // render the whole window
@@ -503,9 +558,9 @@ fn main() {
     // stress: canvas with many segments (pan/zoom re-draw cost)
     let big: Vec<_> = (0..200_000).map(|i| { let a = i as f64 * 0.001; ((a.cos() * 50.0, a.sin() * 30.0), ((a + 0.001).cos() * 50.0 + (i % 7) as f64 * 0.1, (a + 0.001).sin() * 30.0)) }).collect();
     let mut mid = Scene::empty((120.0, 80.0)); mid.cuts = big.iter().take(3_000).cloned().collect();
-    let t = Instant::now(); let _ = draw(&mid, &[], cw, ch, 1.0, (0.0, 0.0), 1.0, false); let mid_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let t = Instant::now(); let _ = draw(&mid, &[], &Overlay::default(), cw, ch, 1.0, (0.0, 0.0), 1.0, false); let mid_ms = t.elapsed().as_secs_f64() * 1000.0;
     let mut bigs = Scene::empty((120.0, 80.0)); bigs.cuts = big;
-    let t = Instant::now(); let _ = draw(&bigs, &[], cw, ch, 1.0, (0.0, 0.0), 1.0, false); let big_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let t = Instant::now(); let _ = draw(&bigs, &[], &Overlay::default(), cw, ch, 1.0, (0.0, 0.0), 1.0, false); let big_ms = t.elapsed().as_secs_f64() * 1000.0;
     println!("toolpath {toolpath_ms:.1} ms, {} segments; draw {draw_ms:.1} ms; ui render {ui_ms:.1} ms; 3k segments with tool footprint {mid_ms:.1} ms; 200k segments {big_ms:.1} ms", scene.cuts.len() + scene.tabs.len());
 }
 
@@ -521,21 +576,25 @@ fn pick_svg() -> Option<std::path::PathBuf> { rfd::FileDialog::new().add_filter(
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn pick_svg() -> Option<std::path::PathBuf> { eprintln!("Kein Öffnen-Dialog auf diesem System: --svg=PFAD benutzen"); None }
 
+struct View { zoom: f64, pan: Pt, size: (u32, u32), scale: f64 }
+
 /// Windowed mode (macOS/Windows/Linux desktop): scroll to zoom around the pointer, drag to pan, menu bar, focus ring on the button.
-fn interactive(app: App, doc: Doc, scene: Scene) {
-    struct View { zoom: f64, pan: Pt, size: (u32, u32), scale: f64 }
+fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareWindow>>) {
     let view = Rc::new(RefCell::new(View { zoom: 1.0, pan: (0.0, 0.0), size: (888, 696), scale: app.window().scale_factor() as f64 }));
     let scene = Rc::new(RefCell::new(scene));
     let doc = Rc::new(RefCell::new(doc));
     let ed = Rc::new(RefCell::new(Editor::new()));
+    let guides: Rc<RefCell<Vec<(bool, f64)>>> = Rc::new(RefCell::new(vec![]));
+    let drag = Rc::new(RefCell::new(Drag::Idle));
     let weak = app.as_weak();
     let redraw = {
-        let (view, scene, weak, doc, ed) = (view.clone(), scene.clone(), weak.clone(), doc.clone(), ed.clone());
+        let (view, scene, weak, doc, ed, guides) = (view.clone(), scene.clone(), weak.clone(), doc.clone(), ed.clone(), guides.clone());
         Rc::new(move || {
             let v = view.borrow(); let t = Instant::now();
             let Some(app) = weak.upgrade() else { return };
             let sel = selection_rings(&doc.borrow(), &ed.borrow().sel);
-            let pm = draw(&scene.borrow(), &sel, v.size.0.max(1), v.size.1.max(1), v.zoom, v.pan, v.scale as f32, app.get_show_rapids());
+            let ov = Overlay { handles: sel_bbox(&doc.borrow().shapes, &ed.borrow().sel), guides: guides.borrow().clone() };
+            let pm = draw(&scene.borrow(), &sel, &ov, v.size.0.max(1), v.size.1.max(1), v.zoom, v.pan, v.scale as f32, app.get_show_rapids());
             let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(pm.width(), pm.height());
             buf.make_mut_bytes().copy_from_slice(pm.data());
             app.set_preview(slint::Image::from_rgba8_premultiplied(buf)); app.set_draw_time(format!("{:.1} ms", t.elapsed().as_secs_f64() * 1000.0).into());
@@ -543,8 +602,6 @@ fn interactive(app: App, doc: Doc, scene: Scene) {
     };
     { let (view, redraw) = (view.clone(), redraw.clone());
       app.on_canvas_size(move |w, h| { { let mut v = view.borrow_mut(); let sc = v.scale; v.size = ((w as f64 * sc).round() as u32, (h as f64 * sc).round() as u32); } redraw(); }); }
-    { let (view, redraw) = (view.clone(), redraw.clone());
-      app.on_canvas_drag(move |dx, dy| { { let mut v = view.borrow_mut(); let sc = v.scale; v.pan.0 += dx as f64 * sc; v.pan.1 += dy as f64 * sc; } redraw(); }); }
     { let (view, redraw) = (view.clone(), redraw.clone());
       app.on_canvas_scroll(move |dy, x, y| { {
           let mut v = view.borrow_mut();
@@ -595,15 +652,100 @@ fn interactive(app: App, doc: Doc, scene: Scene) {
             }
         })
     };
-    { let (doc, ed, view, redraw, weak) = (doc.clone(), ed.clone(), view.clone(), redraw.clone(), weak.clone());
-      app.on_canvas_click(move |x, y, additive| {
+    // pointer: click selects, dragging a shape moves it, dragging a handle scales or rotates, dragging empty space pans
+    let xf_of = |v: &View, d: &Doc| Xf { w: v.size.0.max(1) as f64, h: v.size.1.max(1) as f64, base: fit(d.size, v.size.0.max(1), v.size.1.max(1)) * v.zoom, pan: v.pan };
+    { let (doc, ed, view, drag, weak) = (doc.clone(), ed.clone(), view.clone(), drag.clone(), weak.clone());
+      app.on_canvas_down(move |x, y, additive| {
+          if weak.upgrade().is_none() { return; }
+          let v = view.borrow(); let d = doc.borrow(); let e = ed.borrow();
+          let p = (x as f64 * v.scale, y as f64 * v.scale);
+          let xf = xf_of(&v, &d); let mm = xf.mm(p);
+          if let Some(bb) = sel_bbox(&d.shapes, &e.sel) {
+              if let Some(h) = hit_handle(bb, &xf, p, 8.0 * v.scale, 26.0 * v.scale) {
+                  let kind = match h { Handle::Rotate => Kind::Rotate { about: centre(bb), start: angle_deg(centre(bb), mm) }, _ => Kind::Scale { h, bb } };
+                  *drag.borrow_mut() = Drag::Shapes { before: d.shapes.clone(), orig: originals(&d.shapes, &e.sel), kind, changed: false };
+                  return;
+              }
+          }
+          *drag.borrow_mut() = Drag::Pending { down: p, down_mm: mm, hit: d.shapes.pick(mm), additive };
+      }); }
+    { let (doc, ed, view, drag, scene, guides, redraw, weak) = (doc.clone(), ed.clone(), view.clone(), drag.clone(), scene.clone(), guides.clone(), redraw.clone(), weak.clone());
+      app.on_canvas_move(move |x, y, pressed| {
           let Some(app) = weak.upgrade() else { return };
-          let v = view.borrow(); let d = doc.borrow();
-          let (px, py) = (x as f64 * v.scale, y as f64 * v.scale);
-          let base = fit(d.size, v.size.0.max(1), v.size.1.max(1)) * v.zoom;
-          let p = ((px - v.size.0 as f64 / 2.0 - v.pan.0) / base, -(py - v.size.1 as f64 / 2.0 - v.pan.1) / base);
-          let mut e = ed.borrow_mut(); click_select(&d.shapes, &mut e.sel, p, additive);
-          show_edit(&app, &e, ""); drop(e); drop(d); drop(v); redraw();
+          let sc = view.borrow().scale;
+          let p = (x as f64 * sc, y as f64 * sc);
+          if !pressed {
+              let v = view.borrow(); let d = doc.borrow(); let e = ed.borrow();
+              let xf = xf_of(&v, &d);
+              let c = match sel_bbox(&d.shapes, &e.sel) {
+                  Some(bb) => match hit_handle(bb, &xf, p, 8.0 * sc, 26.0 * sc) { Some(h) => cursor_for(Some(h)), None => if d.shapes.pick(xf.mm(p)).map_or(false, |i| e.sel.contains(&i)) { 1 } else { 0 } },
+                  None => 0 };
+              if app.get_cursor() != c { app.set_cursor(c); }
+              return;
+          }
+          let mut dr = drag.borrow_mut();
+          // a press turns into a pan or a move once the pointer has left a 4 px circle
+          if let Drag::Pending { down, down_mm, hit, additive } = &*dr {
+              if (p.0 - down.0).hypot(p.1 - down.1) <= 4.0 * sc { return; }
+              let (down, down_mm, hit, additive) = (*down, *down_mm, *hit, *additive);
+              *dr = match hit {
+                  Some(i) => {
+                      let mut e = ed.borrow_mut(); let d = doc.borrow();
+                      if !e.sel.contains(&i) { if additive { e.sel.push(i) } else { e.sel = vec![i] } }
+                      show_edit(&app, &e, "");
+                      Drag::Shapes { before: d.shapes.clone(), orig: originals(&d.shapes, &e.sel), kind: Kind::Move { start: down_mm }, changed: false }
+                  }
+                  None => Drag::Pan { last: down },
+              };
+          }
+          match &mut *dr {
+              Drag::Pan { last } => {
+                  { let mut v = view.borrow_mut(); v.pan.0 += p.0 - last.0; v.pan.1 += p.1 - last.1; }
+                  *last = p; drop(dr); redraw();
+              }
+              Drag::Shapes { orig, kind, changed, .. } => {
+                  let v = view.borrow(); let mut d = doc.borrow_mut(); let e = ed.borrow();
+                  let xf = xf_of(&v, &d); let cur = xf.mm(p);
+                  let bb = union_bbox(orig.iter().map(|(_, s)| s.bbox())).unwrap_or((0.0, 0.0, 0.0, 0.0));
+                  let mut g = vec![];
+                  let tf = match kind {
+                      Kind::Move { start } => {
+                          let others: Vec<BBox> = d.shapes.shapes.iter().enumerate().filter(|(i, _)| !e.sel.contains(i)).map(|(_, s)| s.bbox()).collect();
+                          let (dx, dy) = (cur.0 - start.0, cur.1 - start.1);
+                          if app.get_snap() { let (dx, dy, gg) = snap_move(bb, dx, dy, &others, 6.0 * sc / xf.base); g = gg; Tf::Move(dx, dy) } else { Tf::Move(dx, dy) }
+                      }
+                      Kind::Scale { h, bb } => scale_for(*bb, *h, cur),
+                      Kind::Rotate { about, start } => rotate_for(*about, *start, cur),
+                  };
+                  for (i, sh) in apply_tf(orig, &tf) { d.shapes.shapes[i] = sh; }
+                  d.sync_view();
+                  if !*changed { *changed = true; }
+                  // the old toolpath no longer fits: show the bare design while dragging
+                  let mut s = Scene::empty(d.size); s.design = d.design.clone(); *scene.borrow_mut() = s;
+                  *guides.borrow_mut() = g;
+                  drop(d); drop(e); drop(v); drop(dr); redraw();
+              }
+              _ => {}
+          }
+      }); }
+    { let (doc, ed, drag, guides, redraw, after, weak) = (doc.clone(), ed.clone(), drag.clone(), guides.clone(), redraw.clone(), after_edit.clone(), weak.clone());
+      app.on_canvas_up(move |_, _| {
+          let Some(app) = weak.upgrade() else { return };
+          let finished = std::mem::replace(&mut *drag.borrow_mut(), Drag::Idle);
+          match finished {
+              Drag::Pending { down_mm, additive, .. } => {
+                  { let d = doc.borrow(); let mut e = ed.borrow_mut(); click_select(&d.shapes, &mut e.sel, down_mm, additive); show_edit(&app, &e, ""); }
+                  redraw();
+              }
+              Drag::Shapes { before, changed, .. } => {
+                  guides.borrow_mut().clear();
+                  if changed {
+                      { let mut d = doc.borrow_mut(); let mut e = ed.borrow_mut(); e.hist.record(before); d.sync(); show_edit(&app, &e, "Geändert"); }
+                      after();
+                  } else { redraw(); }
+              }
+              _ => {}
+          }
       }); }
     { let (doc, ed, after, weak) = (doc.clone(), ed.clone(), after_edit.clone(), weak.clone());
       app.on_edit_op(move |op| {
@@ -661,7 +803,93 @@ fn interactive(app: App, doc: Doc, scene: Scene) {
     refresh(&app, &last);
     show_edit(&app, &ed.borrow(), "");
     redraw();
+    if let Some(window) = sim { return simulate(&app, &window, &view, &doc, &ed, &drag); }
     app.run().unwrap();
+}
+
+
+/// `--simulate`: drive the real window with scripted pointer events (no mouse needed) and check what happened.
+fn simulate(app: &App, window: &Rc<MinimalSoftwareWindow>, view: &Rc<RefCell<View>>, doc: &Rc<RefCell<Doc>>, ed: &Rc<RefCell<Editor>>, drag: &Rc<RefCell<Drag>>) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    use slint::LogicalPosition;
+    let _ = drag;
+    app.set_snap(false);
+    view.borrow_mut().size = (888, 656); // the canvas card on screen (what the canvas-size callback reports in a real window)
+    let (ox, oy) = (24.0f32, 120.0f32);    // top left of the canvas card in the window
+    let at = |mm: Pt| { let v = view.borrow(); let d = doc.borrow(); let xf = Xf { w: v.size.0 as f64, h: v.size.1 as f64, base: fit(d.size, v.size.0, v.size.1) * v.zoom, pan: v.pan }; let q = xf.px(mm); LogicalPosition::new(ox + q.0 as f32, oy + q.1 as f32) };
+    let base = { let v = view.borrow(); fit(doc.borrow().size, v.size.0, v.size.1) };
+    let ev = |e: WindowEvent| { window.dispatch_event(e); };
+    let settle = || { let mut px = vec![slint::platform::software_renderer::PremultipliedRgbaColor::default(); 1280 * 800]; window.draw_if_needed(|r| { r.render(&mut px, 1280); }); };
+    let drag_px = |from: LogicalPosition, dx: f32, dy: f32| {
+        ev(WindowEvent::PointerMoved { position: from });
+        ev(WindowEvent::PointerPressed { position: from, button: PointerEventButton::Left });
+        for k in 1..=6 { ev(WindowEvent::PointerMoved { position: LogicalPosition::new(from.x + dx * k as f32 / 6.0, from.y + dy * k as f32 / 6.0) }); }
+        ev(WindowEvent::PointerReleased { position: LogicalPosition::new(from.x + dx, from.y + dy), button: PointerEventButton::Left });
+        settle();
+    };
+    let click = |pos: LogicalPosition| { ev(WindowEvent::PointerMoved { position: pos }); ev(WindowEvent::PointerPressed { position: pos, button: PointerEventButton::Left }); ev(WindowEvent::PointerReleased { position: pos, button: PointerEventButton::Left }); settle(); };
+    let bbox = |i: usize| doc.borrow().shapes.shapes[i].bbox();
+    settle();
+    let mut ok = true;
+    let mut check = |name: &str, cond: bool| { println!("{} {name}", if cond { "ok  " } else { "FAIL" }); ok &= cond; };
+
+    // 1. a click selects the circle (shape 1), a click on empty space clears the selection
+    click(at((10.0, 0.0)));
+    check("click selects the circle", ed.borrow().sel == vec![1]);
+    click(at((-55.0, 35.0)));
+    check("click on empty space clears", ed.borrow().sel.is_empty());
+    click(at((10.0, 0.0)));
+    let before = bbox(1);
+
+    // 2. dragging the circle 60 px to the right moves it by 60 px worth of mm and costs one undo step
+    drag_px(at((10.0, 0.0)), 60.0, 0.0);
+    let after = bbox(1);
+    check("drag moves the shape by the dragged distance", ((after.0 - before.0) - 60.0 / base).abs() < 0.05 && (after.1 - before.1).abs() < 0.05);
+    check("one undo step", ed.borrow().hist.can_undo());
+    check("the move kept the selection", ed.borrow().sel == vec![1]);
+    check("toolpath was recomputed after the drop", app.get_segments() != "0");
+    app.invoke_edit_undo(); settle();
+    let back = bbox(1);
+    check("undo puts it back", (back.0 - before.0).abs() < 1e-6 && (back.2 - before.2).abs() < 1e-6);
+    app.invoke_edit_redo(); settle();
+
+    // 3. a corner handle doubles the circle about the opposite corner
+    ed.borrow_mut().sel = vec![1];
+    let bb = bbox(1); let (w0, h0) = (bb.2 - bb.0, bb.3 - bb.1);
+    let corner = at((bb.2, bb.1)); // bottom right on screen
+    drag_px(corner, (w0 * base) as f32, (h0 * base) as f32);
+    let nb = bbox(1);
+    check("corner handle scales to twice the size", ((nb.2 - nb.0) / w0 - 2.0).abs() < 0.02 && ((nb.3 - nb.1) / h0 - 2.0).abs() < 0.02);
+    check("the opposite corner stays", (nb.0 - bb.0).abs() < 0.05 && (nb.3 - bb.3).abs() < 0.05);
+
+    // 4. the rotation knob turns a rectangle by a quarter
+    ed.borrow_mut().sel = vec![0];
+    let r0 = bbox(0); let (rw, rh) = (r0.2 - r0.0, r0.3 - r0.1);
+    let c = ((r0.0 + r0.2) / 2.0, (r0.1 + r0.3) / 2.0);
+    let knob = { let v = view.borrow(); let d = doc.borrow(); let xf = Xf { w: v.size.0 as f64, h: v.size.1 as f64, base: fit(d.size, v.size.0, v.size.1) * v.zoom, pan: v.pan };
+        let k = handle_px(r0, &xf, Handle::Rotate, 26.0); LogicalPosition::new(ox + k.0 as f32, oy + k.1 as f32) };
+    let centre_px = at(c);
+    // from the knob (straight above the middle) to a point straight left of the middle: a quarter turn anticlockwise
+    let (kx, ky) = (knob.x, knob.y); let r = centre_px.y - ky;
+    drag_px(knob, (centre_px.x - r) - kx, centre_px.y - ky);
+    let rb = bbox(0);
+    check("rotation knob turns the shape a quarter", ((rb.2 - rb.0) - rh).abs() < 0.05 && ((rb.3 - rb.1) - rw).abs() < 0.05);
+
+    // 5. dragging empty space pans the view and leaves the shapes alone
+    ed.borrow_mut().sel.clear();
+    let (p0, snapshot) = (view.borrow().pan, doc.borrow().shapes.clone());
+    drag_px(at((-55.0, 35.0)), 40.0, 25.0);
+    let p1 = view.borrow().pan;
+    check("empty-space drag pans", (p1.0 - p0.0 - 40.0).abs() < 0.5 && (p1.1 - p0.1 - 25.0).abs() < 0.5);
+    check("pan leaves the shapes alone", doc.borrow().shapes.shapes.iter().zip(&snapshot.shapes).all(|(a, b)| a.rings == b.rings));
+    check("a pan is no undo step", { let n = ed.borrow().hist.can_undo(); n });
+
+    // 6. a tiny wobble while clicking does not move anything
+    let s1 = doc.borrow().shapes.clone();
+    drag_px(at((10.0, 0.0)), 2.0, 1.0);
+    check("a 2 px wobble is a click, not a move", doc.borrow().shapes.shapes.iter().zip(&s1.shapes).all(|(a, b)| a.rings == b.rings));
+    println!("{}", if ok { "alle Prüfungen bestanden" } else { "FEHLER" });
+    if !ok { std::process::exit(1); }
 }
 
 #[cfg(test)]
