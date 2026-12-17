@@ -224,3 +224,21 @@ Rough: **laser v1 in ~5–6 months, laser + CNC in ~9–12 months** (1–2 devel
 1. Confirm laser/CNC-only scope for v1 (3D printing later or never).
 2. Which Snapmaker laser/CNC machines and modules do you own (A150/A250/A350, 10W/1.6W laser, CNC module, Artisan, J1, Ray)? Decides the oracle test files and the G-code conventions to verify.
 3. Product name, platforms (macOS only first?), extend or fork Signal.
+
+### Owner hardware and test matrix (reported 2026-12-17, "I think": confirm the details)
+
+| Item | Luban definition (`src/app/machines/snapmaker-a350.ts`, `snapmaker-2-toolheads.ts`) |
+| --- | --- |
+| Snapmaker 2.0 **A350** | identifier `Snapmaker 2.0 A350` (covers A350/A350T/F350); size 320 x 350 x 325 mm; laser work range up to 345 x 357 x 334 mm |
+| **10W high-power laser** | toolhead `levelTwoLaserToolheadForSM2`, config `laser/a350_10w`, **`supportCameraCapture: true`**, run-boundary mode "Laser Spot" |
+| **CNC module** | either `standardCNCToolheadForSM2` (standard) or `levelTwoCNCToolheadForSM2` (200W high power): **to confirm which** |
+
+Scope consequences:
+
+1. **v1 targets exactly this machine**: A350 + 10W laser (with camera aid) + CNC. Other Snapmaker 2.0 sizes, the 1.6W/20W/40W lasers, Artisan, J1 and Ray stay out of v1 (their definitions are data and can be added later).
+2. **Camera aid** (laser camera capture: photograph the bed, place artwork on the material) is in v1 laser scope. It is a laser-specific feature of the 10W module and needs its own phase 4 item; check `src/app/ui/widgets/LaserCameraAidBackground` and `LaserSetBackground` as the reference.
+3. **Reference files:** generate 10 to 15 laser and CNC jobs with Luban on your machine (vector cut, vector fill, bw, halftone, greyscale; CNC contour, pocket, relief) and keep the SVG/image, the settings and the resulting G-code as the oracle set. Real G-code from your own machine is a better truth than `LunarTPP` alone.
+4. **Machine connection:** A350 uses SACP (Wi-Fi/serial); the connection work in phase 5 only needs this machine at first.
+5. Safety: the first real burn/cut tests need a plan (scrap material, enclosure, eyewear, an attended job). Never run generated G-code on the machine before it has been reviewed.
+
+Open questions: A350 vs A350T/F350 (enclosure), which CNC module, and whether you can run Luban on a Mac to export reference files.
