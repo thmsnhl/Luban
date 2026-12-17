@@ -1,117 +1,144 @@
-# Plan: a cleaner, modern alternative to Snapmaker Luban (macOS 27+)
+# Plan: a fast, native alternative to Snapmaker Luban (Rust, macOS 27+)
 
-Status: draft · based on upstream `Snapmaker/Luban` `main` @ `db573f5df` (v4.15.2) · nothing below has been built or run on macOS yet.
+Status: draft v2 (Rust-first) · based on upstream `Snapmaker/Luban` `main` @ `db573f5df` (v4.15.2) · nothing below has been built or run on macOS yet. Estimates are rough and assume 1–2 experienced developers.
 
-## 1. Why the warning appears
+## 1. Why the macOS warning appears
 
-macOS shows "App Update Required … An Apple silicon update may be available" for **Intel-only (x86_64) binaries**. macOS 28 drops Rosetta 2, so the installed Luban build will not launch. Two separate problems sit behind that:
+macOS shows "App Update Required … An Apple silicon update may be available" for **Intel-only (x86_64) binaries**. macOS 28 drops Rosetta 2, so the installed Luban will stop launching. (Inferred from the dialog; the installed app has not been inspected.)
 
-1. **Immediate:** the installed copy is Intel-only. Upstream already has an arm64 target (`npm run build:mac-arm64`, `electron-builder.yml`). Installing or building an arm64 release is the stopgap. Whether the bundled engine binaries (`snapmaker-luban-engine`, `@snapmaker/snapmaker-lunar`) are native arm64 must be checked on a Mac.
-2. **Structural:** Luban runs on Electron 15 (2021), React 17, webpack 4, antd 4, three 0.124, TypeScript 4.4, ESLint 7. None of these are maintained, and Electron 15 predates support for current macOS releases. A rebuilt arm64 app on this stack may run on macOS 27 but is not a base to keep building on.
+- **Stopgap:** upstream already has an arm64 target (`npm run build:mac-arm64`). Whether its bundled engines (`snapmaker-luban-engine`, `@snapmaker/snapmaker-lunar`) are native arm64 must be checked on a Mac.
+- **Structural:** Luban runs on Electron 15 (2021), React 17, webpack 4, antd 4, three 0.124, TypeScript 4.4. Unmaintained, heavy, and the main source of the performance complaints (viewport, G-code preview, geometry in JS).
 
 ## 2. What the codebase is (measured)
 
 | Area | Finding |
 | --- | --- |
 | Size | ~219k lines: JS 56k, JSX 33k, TS 58k, TSX 31k, Stylus 12.6k, JSON 35k |
-| Process model | Electron main (`src/main.js`) starts an embedded Express + socket.io server (`src/server`) and a renderer (`src/app`) that talks to it over sockets |
-| UI | ~680 files under `src/app/ui`: 83 page files, 242 widget files, plus SVG editor and modals. State in 49 Redux "flux" files |
-| Core logic (server) | slicer (`src/server/slicer`), G-code and toolpath generation (`lib/ToolPathGenerator`, `lib/ToolPath`, `lib/GcodeGenerator`, `lib/MeshProcess`), task manager with workers, machine services |
-| Device comms | SACP over serial, TCP and UDP; SSTP over HTTP; text serial (Marlin). `serialport` 10.5 is a native module |
+| Process model | Electron main (`src/main.js`) starts an embedded Express + socket.io server (`src/server`); renderer (`src/app`) talks to it over sockets |
+| UI | ~680 files in `src/app/ui`: 83 page files, 242 widget files, SVG editor, modals; 49 Redux "flux" files |
+| Core logic | slicer glue (`src/server/slicer`), G-code/toolpath/mesh code (`lib/ToolPathGenerator`, `ToolPath`, `GcodeGenerator`, `MeshProcess`), task manager, machine services |
+| Device comms | SACP over serial/TCP/UDP, SSTP over HTTP, text serial (Marlin); Snapmaker's JS SDK `@snapmaker/snapmaker-sacp-sdk` |
 | Machines | A150, A250, A350, Original, Original Extended, 2.0 modules, Artisan, J1, Ray (`src/app/machines`) |
 | Workspaces | 3D printing, laser, CNC, Ray laser workspace, device workspace |
-| Engines | Slicing and laser/CNC toolpaths are done by external binaries/packages published by Snapmaker |
-| Tests | no unit tests under `src/`; ~10 scripts in `test/` |
+| Engines | external packages/binaries from Snapmaker (CuraEngine-based printing engine, "lunar" laser/CNC toolpath engine) |
+| Tests | none under `src/`; ~10 scripts and fixtures in `test/` |
 | Licence | **AGPL-3.0-or-later** |
 
-## 3. Constraints that shape the plan
+## 3. Constraints
 
-- **Licence.** Any code carried over keeps AGPL-3.0-or-later and its copyright notices; the alternative must be published under the same licence. A clean-room reimplementation of a feature may choose its own licence, but I recommend AGPL throughout: it removes the ambiguity and lets us reuse the protocol and toolpath code.
-- **Branding.** "Snapmaker", "Luban" and the logo are Snapmaker's. The alternative needs its own name and icon, and must not imply it is official.
-- **Hardware compatibility is the product.** Printing to real machines requires SACP/SSTP behaviour to be exact. Port protocol code with its tests rather than rewriting it from memory.
-- **Project files.** Keep reading `.snap3dp`, `.snapcnc`, `.snaplzr` so existing user projects open.
-- **Engine binaries are the biggest risk.** If the slicer/toolpath engines have no arm64 macOS build, we must build them from source (CuraEngine fork) before anything else works.
+- **Licence:** carried-over code (profiles, protocol logic ported from the SDK/Luban) keeps AGPL-3.0-or-later and notices. Publish the whole app under AGPL-3.0-or-later; it removes ambiguity.
+- **Branding:** "Snapmaker", "Luban" and the logo are Snapmaker's. New name and icon; don't imply it is official.
+- **Hardware compatibility is the product:** SACP/SSTP must behave exactly. Port against upstream behaviour and test on real machines.
+- **Project files:** keep reading `.snap3dp`, `.snapcnc`, `.snaplzr`.
+- **Engines are the biggest risk:** Rust has no mature slicer. The printing engine stays a **sidecar binary** (CuraEngine fork, AGPL) built natively for arm64; the laser/CNC "lunar" engine is closed to us until checked, so toolpath generation may need a Rust reimplementation.
 
-## 4. Options
+## 4. Decision: Rust-first, with a toolkit spike
 
-| | Approach | Pros | Cons |
-| --- | --- | --- | --- |
-| A | Upgrade Luban in place (Electron, React, webpack) | Fastest route to macOS 27 | Not "cleaner"; keeps the sockets-to-embedded-server design and 12k lines of Stylus; large merge burden against upstream |
-| **B** | **New app, recent Electron + React/TS, reusing proven core (protocol, slicing glue, toolpaths) as a tested library** | Clean UI and architecture, cross-platform, reuses hard-won logic, keeps Node native modules and Snapmaker SDKs | Still a big build; Electron weight |
-| C | Native SwiftUI/Metal | Best Mac feel | macOS only, drops Windows/Linux users, rewrites the 3D and SVG editors from zero, cannot use the JS SDKs |
-| D | Tauri | Smaller bundle | Core relies on Node packages (serialport, SACP SDK, lunar); would need a sidecar Node anyway |
+Options considered:
 
-**Recommendation: B.** Phase 0 (arm64 stopgap) happens in parallel so you are not blocked.
+| | Approach | Verdict |
+| --- | --- | --- |
+| A | Upgrade Luban in place | Fastest to macOS 27, not cleaner or faster. Only as stopgap |
+| B | New Electron + React/TS app | Cleaner, still Electron |
+| **C** | **Rust core + native UI, `wgpu` viewport, engines as sidecars** | **Chosen: best performance and size, native arm64 on macOS** |
+| D | Rust core + Tauri (webview UI) | **Fallback** if the spike shows the laser/CNC editor is too costly natively |
+| E | SwiftUI/Metal | Mac only, loses Windows/Linux |
 
-## 5. Target architecture (option B)
+Candidate UI toolkits for C:
+
+| Toolkit | For | Against |
+| --- | --- | --- |
+| Slint | declarative, real theming (Signal tokens map well), AGPL-compatible licence option | smaller ecosystem; custom canvas needs work |
+| egui | fastest to build, great for tool UIs, AccessKit support | harder to polish to Signal's look; immediate mode |
+| iced | clean architecture | fewer ready widgets |
+| Tauri | reuses Signal CSS/React as is | UI stays a webview (fallback D) |
+
+## 5. Target architecture
 
 ```
-apps/desktop      Electron main + preload (contextIsolation on, no embedded HTTP server)
-packages/ui       "Signal" components + tokens (React, CSS variables)
-packages/core     slicing, toolpaths, G-code, project files   (pure TS, no Electron)
-packages/devices  SACP/SSTP/serial channels, discovery        (Node)
-packages/machines machine + material + profile definitions    (JSON/TS, typed)
+crates/
+  luban-core       mesh ops, arrange, transforms, project files, G-code parse/gen (pure Rust, no UI)
+  luban-toolpath   laser/CNC toolpaths (SVG -> paths -> G-code), vector + raster
+  luban-devices    SACP / SSTP / serial / discovery (tokio, serialport)
+  luban-machines   machines, materials, print profiles as typed data (+ import of upstream JSON)
+  luban-engine     sidecar runner for the slicing engine, progress parsing
+  luban-render     wgpu viewport: meshes, G-code layers (instanced/streamed), picking, gizmos
+  luban-ui         Signal theme + components for the chosen toolkit
+apps/desktop       the application
+engines/           build recipes for the CuraEngine sidecar (arm64 + x64)
 ```
 
-- **Process boundary:** typed IPC (`contextBridge`) replaces Express + socket.io. Long jobs (slice, toolpath) run in utility processes/workers with progress events.
-- **Stack:** Electron (current stable), Vite, React 19, strict TypeScript, pnpm workspaces, Zustand or Redux Toolkit per feature, react-three-fiber on current three.js, Vitest + Playwright, ESLint 9 + Prettier.
-- **Styling:** CSS variables generated from Signal `tokens.json`; headless primitives (Radix) styled by Signal. No Stylus, no antd.
-- **Build/release:** universal or per-arch arm64+x64 macOS, hardened runtime, notarisation, CI on macOS runners, tested on macOS 26 and the 27 beta. Drop Google Analytics (`gaEvent.ts`); telemetry opt-in or none.
-- **i18n:** keep i18next and import upstream translation JSON; English first, German second.
+- No embedded HTTP server and no socket layer: UI calls core directly; long jobs run on worker threads with progress channels.
+- Likely crates (to confirm in the spike): `wgpu`, `winit`, `tokio`, `serialport`, `nalgebra`/`glam`, `usvg`/`resvg`, `lyon`, `clipper2`-style polygon ops, `stl_io`, a 3MF reader, `serde`, `fluent` for i18n (import upstream translation JSON).
+- Build/release: cargo workspace, arm64 + x64 macOS, hardened runtime and notarisation, CI on macOS runners, tested on macOS 26 and the 27 beta. No analytics by default.
 
 ## 6. Applying the Signal design system
 
-Signal was written for DIVERA, so some of it transfers directly and some needs a deliberate adaptation.
+Signal (Divera) is web-based: CSS variables + React components. In a native toolkit the **tokens carry over, the components are rebuilt**.
 
-**Reuse as is:** ink-on-white / white-on-ink monochrome, Geist + Geist Mono, 1px hairline borders, radii (6/8/12), 4px spacing scale, 40px default control, `focus` ring, light and dark as equals, 150ms colour-only motion, 4.5:1 contrast rule.
-
-**Re-map semantics** (Signal says red = live alarm only):
-
-| Signal token | In this app |
-| --- | --- |
-| `alarm` | errors, emergency stop, destructive actions, job failed. Still nothing decorative |
-| `success` (teal) | connected, job finished, heating target reached |
-| `warning` | heating, filament runout, needs attention |
-| `info` | neutral notices, tips |
-| `primary` (ink) | main action: Slice, Send, Start |
-
-**Gaps to design** (Signal has 12 components, none for a CAD/CAM tool): 3D viewport chrome and view cube, canvas toolbar, parameter panel with number+slider inputs and units, collapsible settings groups with "modified" markers, object list/tree, G-code layer scrubber, console, progress/job card, machine picker, dialogs and toasts, tooltips, tables, menus and shortcuts. I would add these as a Signal extension (tokens unchanged), starting dark since 3D viewports are used dark more often.
-
-**Language:** Signal's copy rules (sentence case, verbs on buttons, errors say what happened and what to do, no exclamation marks) apply. The DIVERA vocabulary (Alarm, Rückmeldung) does not.
-
-**Open question:** the Signal artifact's own wording is DIVERA-specific; confirm you want it extended in place or forked as a second system.
+- **Tokens:** generate a Rust `theme.rs` (or the toolkit's theme file) from Signal `tokens.json` so there is a single source of truth: colours (light/dark), Geist/Geist Mono, radii 6/8/12, 4px spacing, control heights 32/40/48, 1px hairlines, 2px focus ring, 150ms colour-only transitions, 4.5:1 contrast.
+- **Semantics re-mapped** (Signal reserves red for live alarms): `alarm` = errors, emergency stop, destructive actions, failed job; `success` = connected, finished, target temperature reached; `warning` = heating, filament runout, needs attention; `info` = neutral notes; `primary` ink = Slice / Send / Start.
+- **Components to design** (Signal has 12; none for a CAD/CAM tool): viewport chrome and view cube, canvas toolbar, parameter panel (number + slider + unit), settings groups with "modified" markers, object list, G-code layer scrubber, console, job/progress card, machine picker, dialogs, toasts, menus, tooltips, tables.
+- **Dark first** for the viewport; light and dark both supported.
+- **Copy:** sentence case, verbs on buttons, errors say what happened and what to do, no exclamation marks. DIVERA vocabulary does not apply. English first, German second.
+- **Accessibility:** native toolkits vary; the spike scores this (AccessKit, keyboard focus, screen-reader labels).
+- Open: extend Signal in place or fork it as a second system.
 
 ## 7. Phases
 
-Estimates assume 1–2 experienced developers and are rough.
-
 | # | Phase | Output | Est. |
 | --- | --- | --- | --- |
-| 0 | **Stopgap** | arm64 build of upstream running on your Mac; list of any non-arm64 binaries | days |
-| 1 | **Spike and de-risk** | engine binaries run natively on arm64 macOS (or build-from-source recipe); one machine connects over SACP from the new shell; Electron + Vite skeleton signed and notarised in CI | 2–3 wks |
-| 2 | **Foundations** | monorepo, tooling, Signal tokens + base components, app shell, settings, i18n | 2–3 wks |
-| 3 | **Core extraction** | `core`, `devices`, `machines` ported with tests and upstream fixtures (`test/fixtures`, `cura-config`) | 4–6 wks |
-| 4 | **Workspace + connection** | discovery, connect, file transfer, console, job status, camera | 3–4 wks |
-| 5 | **3D printing slice** | viewport, import, transform/arrange, profiles/materials, slice, G-code preview, send | 8–10 wks |
-| 6 | **Laser and CNC** | SVG/canvas editor, text, image processing, toolpath generation, simulation | 10–14 wks |
-| 7 | **Ray, remaining machines, project migration** | Ray workspace, A350/Artisan/J1 specifics, old project import | 4–6 wks |
-| 8 | **Beta** | a11y pass, performance, crash reporting (opt-in), docs, macOS 27 beta soak | 4 wks |
+| 0 | **Stopgap** | arm64 build of upstream running on your Mac; list of non-arm64 binaries | days |
+| 1 | **Toolkit spike (go/no-go)** | See section 8 | 2–3 wks |
+| 2 | **Engine and device de-risk** | arm64 CuraEngine sidecar builds and slices a test model; lunar engine status known; one machine connects over SACP from Rust | 3–4 wks |
+| 3 | **Foundations** | workspace, CI, signing/notarisation, theme from tokens, app shell, settings, i18n | 3 wks |
+| 4 | **Core ports with tests** | `luban-machines` (import upstream profiles), `luban-devices`, project file read/write, G-code parser; fixtures from `test/` | 6–8 wks |
+| 5 | **Workspace + connection** | discovery, connect, file transfer, console, job status, camera | 4 wks |
+| 6 | **3D printing slice (first public milestone)** | viewport, import, transform/arrange, profiles/materials, slice via sidecar, G-code preview, send | 10–12 wks |
+| 7 | **Laser and CNC** | canvas/SVG editor, text, image processing, toolpaths, simulation | 14–18 wks |
+| 8 | **Ray, remaining machines, project migration** | Ray workspace, A350/Artisan/J1 specifics, old-project import | 6–8 wks |
+| 9 | **Beta** | a11y, performance, packaging, docs, macOS 27 beta soak | 4–6 wks |
 
-Rough total for feature parity: **9–14 months**. A usable "3D printing only" release lands after phase 5 (~5 months) and is the sensible first public milestone.
+Rough total for parity: **12–20 months**; a 3D-printing-only release after phase 6 at **6–8 months**. Phase 1's outcome can move these numbers.
 
-## 8. Risks
+## 8. Phase 1: the toolkit spike
 
-1. Engine binaries lack arm64 / macOS 27 builds → build CuraEngine fork from source (phase 1 decides this).
-2. Undocumented device behaviour → port SACP/SSTP with upstream tests; keep a hardware test matrix (at least one printer, one laser/CNC module).
-3. Feature creep: 242 widgets is mostly parameter panels. Rebuild from a data-driven settings schema rather than one component per setting.
-4. Upstream moves: pin a base commit and diff periodically for profile and protocol fixes.
-5. macOS 27 is not yet verified; only a Mac can settle that.
+Build the **same three screens** in each candidate (Slint, egui, optionally iced; plus a Tauri variant as fallback D), time-boxed to about one week each:
 
-## 9. Decisions needed from you
+1. **Viewport:** load a 500k-triangle STL, orbit/pan/zoom, select, transform gizmo.
+2. **G-code preview:** stream a 200 MB G-code file into layers with a working layer scrubber.
+3. **Parameter panel + connection card:** 40 settings with number/slider inputs, groups, "modified" markers, light/dark theme from Signal tokens, keyboard focus order.
+4. **Stretch (decides C vs D):** a minimal canvas that imports an SVG, selects/moves/scales shapes and edits a text object.
 
-1. Option B as recommended, or A (faster, less clean)?
-2. Product name (cannot use Snapmaker/Luban).
+Score each 1–5, weighted:
+
+| Criterion | Weight |
+| --- | --- |
+| Viewport frame rate and memory (vs Luban on the same files) | 25% |
+| Canvas/editor feasibility (item 4) | 20% |
+| Fidelity to Signal and effort to theme | 15% |
+| Accessibility and keyboard support | 15% |
+| macOS integration (menus, file dialogs, drag and drop, dark mode, notarisation) | 10% |
+| Dev velocity and ecosystem maturity | 10% |
+| Licence fit (AGPL) | 5% |
+
+**Go/no-go:** if the best native toolkit scores clearly above Tauri overall and item 4 is workable, proceed with C. If item 4 fails badly, switch to D (Rust core + Tauri) and reuse Signal's web components. Record the decision in `docs/plans/`.
+
+## 9. Risks
+
+1. Engines: no arm64 build of the printing/laser engines → build CuraEngine from source; laser/CNC toolpaths may need a Rust reimplementation (largest single unknown, resolved in phase 2).
+2. Native UI editor work (laser/CNC canvas) is expensive; fallback D exists.
+3. Device behaviour is under-documented; keep a hardware test matrix (a printer and a laser/CNC module at least).
+4. Smaller Rust-GUI contributor pool; keep core crates UI-independent so the front-end can change.
+5. Scope: 242 upstream widgets are mostly parameter panels; generate them from a typed settings schema instead of hand-building each.
+6. Upstream moves on; pin a base commit and review upstream changes for profiles/protocol fixes periodically.
+7. macOS 27 compatibility is unverified until tested on a Mac.
+
+## 10. Decisions needed
+
+1. Approve Rust-first with the phase 1 spike as the go/no-go.
+2. Product name (cannot be Snapmaker/Luban).
 3. Platforms: macOS only first, or Windows/Linux too?
-4. Scope of v1: 3D printing first, or all three workspaces?
+4. First milestone: 3D printing only, or all three workspaces?
 5. Extend Signal in place or fork it?
-6. Which machines and Snapmaker models do you actually own (decides the test matrix)?
+6. Which Snapmaker machines and modules do you own (defines the test matrix)?
