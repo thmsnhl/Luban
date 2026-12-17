@@ -306,13 +306,14 @@ fn num(s: &str, name: &str, min: f64, max: f64, unit: &str) -> Result<f64, Strin
 }
 
 /// Add a new shape (0 rectangle, 1 circle with `w` as its diameter, 2 slot) centred at (x, y) and select it.
-fn add_shape(doc: &mut Doc, ed: &mut Editor, kind: i32, w: f64, h: f64, x: f64, y: f64) -> String {
-    let shape = match kind { 0 => Shape::rect(x, y, w, h), 1 => Shape::ellipse(x, y, w / 2.0, w / 2.0), _ => Shape::slot(x, y, w, h) };
+/// kind 0 rectangle (corner radius `r`, 0 = square corners, at most half the short side = a slot), 1 circle.
+fn add_shape(doc: &mut Doc, ed: &mut Editor, kind: i32, w: f64, h: f64, x: f64, y: f64, r: f64) -> String {
+    let shape = match kind { 1 => Shape::ellipse(x, y, w / 2.0, w / 2.0), _ if r > 0.0 => Shape::rounded_rect(x, y, w, h, r.min(w.min(h) / 2.0)), _ => Shape::rect(x, y, w, h) };
     ed.hist.record(doc.shapes.clone());
     doc.shapes.shapes.push(shape);
     ed.sel = vec![doc.shapes.shapes.len() - 1];
     doc.sync();
-    ["Rechteck", "Kreis", "Langloch"][kind.clamp(0, 2) as usize].to_string() + " hinzugefügt"
+    (if kind == 1 { "Kreis" } else if r > 0.0 { "Abgerundetes Rechteck" } else { "Rechteck" }).to_string() + " hinzugefügt"
 }
 
 enum Xform { Move(f64, f64), Rotate(f64), Scale(f64), MirrorH, MirrorV }
@@ -581,7 +582,7 @@ fn draw(scene: &Scene, sel: &[(bool, Vec<Vec<Pt>>)], ov: &Overlay, w: u32, h: u3
     if let Some(g) = grid.finish() { pm.stroke_path(&g, &gp, &Stroke { width: 1.0, ..Default::default() }, Transform::identity(), None); }
     // the design: closed shapes filled light grey (holes stay empty), every outline in a darker grey;
     // with laser layers in use, layers 2 and 3 are tinted red and blue
-    let tint: [([u8; 3], [u8; 3]); 3] = [([0xec, 0xec, 0xec], [0x8a, 0x8a, 0x8a]), ([0xf8, 0xdc, 0xd6], [0xd9, 0x38, 0x1e]), ([0xd9, 0xe4, 0xf8], [0x1f, 0x62, 0xe0])];
+    let tint: [([u8; 3], [u8; 3]); 3] = [([0xec, 0xec, 0xec], [0x8a, 0x8a, 0x8a]), ([0xf8, 0xdc, 0xd6], [0xd9, 0x38, 0x1e]), ([0xd9, 0xe4, 0xf8], [0x5b, 0x6f, 0x8f])];
     let coloured = scene.colours && scene.layers.is_some();
     let mut fill: [PathBuilder; 3] = [PathBuilder::new(), PathBuilder::new(), PathBuilder::new()];
     let mut line: [PathBuilder; 3] = [PathBuilder::new(), PathBuilder::new(), PathBuilder::new()];
@@ -621,9 +622,9 @@ fn draw(scene: &Scene, sel: &[(bool, Vec<Vec<Pt>>)], ov: &Overlay, w: u32, h: u3
         let mut pb = PathBuilder::new();
         for r in rings { if r.len() < 3 { continue; } let p0 = to(r[0]); pb.move_to(p0.0, p0.1); for q in &r[1..] { let q = to(*q); pb.line_to(q.0, q.1); } pb.close(); }
         let Some(path) = pb.finish() else { continue };
-        let mut f = Paint::default(); f.set_color_rgba8(0x1f, 0x62, 0xe0, if *base { 56 } else { 32 }); f.anti_alias = true;
+        let mut f = Paint::default(); f.set_color_rgba8(0x5b, 0x6f, 0x8f, if *base { 56 } else { 32 }); f.anti_alias = true;
         pm.fill_path(&path, &f, FillRule::EvenOdd, Transform::identity(), None);
-        let mut o = Paint::default(); o.set_color_rgba8(0x1f, 0x62, 0xe0, 255); o.anti_alias = true;
+        let mut o = Paint::default(); o.set_color_rgba8(0x5b, 0x6f, 0x8f, 255); o.anti_alias = true;
         let stroke = Stroke { width: 2.5 * px, dash: if *base { None } else { StrokeDash::new(vec![6.0 * px, 4.0 * px], 0.0) }, ..Default::default() };
         pm.stroke_path(&path, &o, &stroke, Transform::identity(), None);
     }
@@ -632,7 +633,7 @@ fn draw(scene: &Scene, sel: &[(bool, Vec<Vec<Pt>>)], ov: &Overlay, w: u32, h: u3
         let xf = Xf { w: w as f64, h: h as f64, base, pan };
         let (a, b) = (to((bb.0, bb.3)), to((bb.2, bb.1)));
         let mut rect = PathBuilder::new(); rect.move_to(a.0, a.1); rect.line_to(b.0, a.1); rect.line_to(b.0, b.1); rect.line_to(a.0, b.1); rect.close();
-        let mut blue = Paint::default(); blue.set_color_rgba8(0x1f, 0x62, 0xe0, 255); blue.anti_alias = true;
+        let mut blue = Paint::default(); blue.set_color_rgba8(0x5b, 0x6f, 0x8f, 255); blue.anti_alias = true;
         let mut white = Paint::default(); white.set_color_rgba8(0xff, 0xff, 0xff, 255); white.anti_alias = true;
         if let Some(r) = rect.finish() { pm.stroke_path(&r, &blue, &Stroke { width: 1.0 * px, dash: StrokeDash::new(vec![4.0 * px, 3.0 * px], 0.0), ..Default::default() }, Transform::identity(), None); }
         let rot = handle_px(bb, &xf, Handle::Rotate, 26.0 * px as f64);
@@ -654,8 +655,8 @@ fn draw(scene: &Scene, sel: &[(bool, Vec<Vec<Pt>>)], ov: &Overlay, w: u32, h: u3
         let (a, c) = (to((b.0, b.3)), to((b.2, b.1)));
         let mut rb = PathBuilder::new(); rb.move_to(a.0, a.1); rb.line_to(c.0, a.1); rb.line_to(c.0, c.1); rb.line_to(a.0, c.1); rb.close();
         if let Some(r) = rb.finish() {
-            let mut f = Paint::default(); f.set_color_rgba8(0x1f, 0x62, 0xe0, 24); pm.fill_path(&r, &f, FillRule::Winding, Transform::identity(), None);
-            let mut o = Paint::default(); o.set_color_rgba8(0x1f, 0x62, 0xe0, 255); o.anti_alias = true;
+            let mut f = Paint::default(); f.set_color_rgba8(0x5b, 0x6f, 0x8f, 24); pm.fill_path(&r, &f, FillRule::Winding, Transform::identity(), None);
+            let mut o = Paint::default(); o.set_color_rgba8(0x5b, 0x6f, 0x8f, 255); o.anti_alias = true;
             pm.stroke_path(&r, &o, &Stroke { width: 1.0 * px, dash: StrokeDash::new(vec![4.0 * px, 3.0 * px], 0.0), ..Default::default() }, Transform::identity(), None);
         }
     }
@@ -693,10 +694,10 @@ fn draw(scene: &Scene, sel: &[(bool, Vec<Vec<Pt>>)], ov: &Overlay, w: u32, h: u3
     // the tool path: first the footprint of the tool (one translucent band as wide as the tool), then the centre line
     let all = scene.cuts.len() + scene.tabs.len();
     let width = if all > 20_000 { 1.0 } else { 1.5 * px };
-    let mut blue = Paint::default(); if scene.laser { blue.set_color_rgba8(0xc2, 0x41, 0x0c, 255); } else { blue.set_color_rgba8(0x1f, 0x62, 0xe0, 255); } blue.anti_alias = true;
+    let mut blue = Paint::default(); if scene.laser { blue.set_color_rgba8(0xc2, 0x41, 0x0c, 255); } else { blue.set_color_rgba8(0x5b, 0x6f, 0x8f, 255); } blue.anti_alias = true;
     if let Some(path) = seg_path(&scene.cuts) {
         if all <= SWATH_MAX && scene.tool_d > 0.0 {
-            let mut swath = Paint::default(); swath.set_color_rgba8(0x1f, 0x62, 0xe0, 46); swath.anti_alias = true;
+            let mut swath = Paint::default(); swath.set_color_rgba8(0x5b, 0x6f, 0x8f, 46); swath.anti_alias = true;
             pm.stroke_path(&path, &swath, &Stroke { width: (scene.tool_d * base) as f32, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() }, Transform::identity(), None);
         }
         pm.stroke_path(&path, &blue, &Stroke { width, ..Default::default() }, Transform::identity(), None);
@@ -1203,12 +1204,13 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
       app.on_add_shape(move || {
           let Some(app) = weak.upgrade() else { return };
           let kind = app.get_shape_kind();
-          let r = (|| -> Result<(f64, f64, f64, f64), String> {
+          let r = (|| -> Result<(f64, f64, f64, f64, f64), String> {
               let w = num(&app.get_new_w(), if kind == 1 { "Durchmesser" } else { "Breite" }, 0.1, 2000.0, " mm")?;
               let h = if kind == 1 { w } else { num(&app.get_new_h(), "Höhe", 0.1, 2000.0, " mm")? };
-              Ok((w, h, num(&app.get_new_x(), "Mitte X", -2000.0, 2000.0, " mm")?, num(&app.get_new_y(), "Mitte Y", -2000.0, 2000.0, " mm")?))
+              let rad = if kind == 1 { 0.0 } else { num(&app.get_new_r(), "Eckenradius", 0.0, 1000.0, " mm")? };
+              Ok((w, h, num(&app.get_new_x(), "Mitte X", -2000.0, 2000.0, " mm")?, num(&app.get_new_y(), "Mitte Y", -2000.0, 2000.0, " mm")?, rad))
           })();
-          match r { Ok((w, h, x, y)) => { let m = add_shape(&mut doc.borrow_mut(), &mut ed.borrow_mut(), kind, w, h, x, y); show_edit(&app, &ed.borrow(), &m); after(); }
+          match r { Ok((w, h, x, y, rad)) => { let m = add_shape(&mut doc.borrow_mut(), &mut ed.borrow_mut(), kind, w, h, x, y, rad); show_edit(&app, &ed.borrow(), &m); after(); }
                     Err(m) => show_edit(&app, &ed.borrow(), &m) }
       }); }
     { let (doc, ed, after, weak) = (doc.clone(), ed.clone(), after_edit.clone(), weak.clone());
@@ -1833,20 +1835,20 @@ mod tests {
     #[test]
     fn new_shapes_have_the_asked_size_and_position_and_are_selected() {
         let mut d = two_squares(); let mut ed = Editor::new();
-        add_shape(&mut d, &mut ed, 0, 30.0, 20.0, 5.0, -4.0);
+        add_shape(&mut d, &mut ed, 0, 30.0, 20.0, 5.0, -4.0, 0.0);
         let b = d.shapes.shapes[2].bbox();
         assert!((b.0 - -10.0).abs() < 1e-9 && (b.2 - 20.0).abs() < 1e-9 && (b.1 - -14.0).abs() < 1e-9 && (b.3 - 6.0).abs() < 1e-9);
         assert_eq!(ed.sel, vec![2]);
-        add_shape(&mut d, &mut ed, 1, 10.0, 99.0, 0.0, 0.0);
+        add_shape(&mut d, &mut ed, 1, 10.0, 99.0, 0.0, 0.0, 0.0);
         let c = &d.shapes.shapes[3]; assert!((c.area() - std::f64::consts::PI * 25.0).abs() < 0.3, "a circle ignores the height");
-        add_shape(&mut d, &mut ed, 2, 20.0, 6.0, 0.0, 0.0);
+        add_shape(&mut d, &mut ed, 0, 20.0, 6.0, 0.0, 0.0, 3.0);
         assert_eq!(d.design.len(), 5);
         assert!(undo_redo(&mut d, &mut ed, false)); assert_eq!(d.shapes.shapes.len(), 4);
     }
     #[test]
     fn transforms_work_about_the_middle_of_the_selection() {
         let mut d = two_squares(); let mut ed = Editor::new();
-        add_shape(&mut d, &mut ed, 0, 40.0, 10.0, 0.0, 0.0);
+        add_shape(&mut d, &mut ed, 0, 40.0, 10.0, 0.0, 0.0, 0.0);
         let bb = |d: &Doc| d.shapes.shapes[2].bbox();
         assert!(transform_selected(&mut d, &mut ed, Xform::Rotate(90.0)));
         let b = bb(&d); assert!((b.2 - b.0 - 10.0).abs() < 1e-6 && (b.3 - b.1 - 40.0).abs() < 1e-6, "{b:?}");
@@ -1875,7 +1877,7 @@ mod tests {
     #[test]
     fn a_saved_design_loads_back_the_same() {
         let mut d = two_squares(); let mut ed = Editor::new();
-        add_shape(&mut d, &mut ed, 1, 12.0, 12.0, 0.0, 0.0);
+        add_shape(&mut d, &mut ed, 1, 12.0, 12.0, 0.0, 0.0, 0.0);
         ed.sel = vec![0, 2]; run_op(&mut d, &mut ed, 1).unwrap(); // a plate with a round hole
         let dir = std::env::temp_dir().join(format!("werkbank-test-{}", std::process::id())); std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("out"); // no extension: .svg is added

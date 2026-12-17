@@ -460,3 +460,5 @@ Shift-, Ctrl- or Cmd-drag from empty canvas draws a dashed blue box; every shape
 ## 28. Figma-style layout
 
 Three columns like Figma instead of a floating card plus inspector: left a layer list ("Ebenen": one row per shape with a short description, laser layer colour dot, click selects, Shift/Ctrl/Cmd-click adds), in the middle a tool row (combine, subtract, intersect, exclude, duplicate, delete, undo, redo, snap) above a full-bleed canvas, right the properties with an underlined tab strip (Werkzeugweg, Form, Maschine). Controls are denser (32 px fields and buttons, 13 px type). Minimum window width is now 1100 px. Shape names are plain "Form n" for now; renaming and reordering are not built.
+
+Update to 28: "Langloch" is gone as its own shape. A rectangle has an "Eckenradius" (0 = square; half the short side = a slot). The canvas accent (selection, toolpath, tool swath, selection box) is a muted slate blue (#5b6f8f) instead of the bright #1f62e0; the Signal focus ring keeps its blue. Laser layer 3 stays bright blue so layers remain distinguishable.
