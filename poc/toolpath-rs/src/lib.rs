@@ -14,6 +14,7 @@
 //!
 //! Not implemented yet: fill mode, raster modes, multi-pass, rotation, path optimisation.
 
+pub mod cnc;
 pub mod raster;
 use kurbo::{BezPath, PathEl, Point};
 use serde_json::{json, Map, Value};
@@ -107,8 +108,9 @@ fn collect_paths(group: &usvg::Group, out: &mut Vec<BezPath>) {
     }
 }
 
-/// Flatten an SVG into polylines in output coordinates, in the reference engine's order.
-pub fn polylines(svg: &str, s: &LaserVectorSettings) -> Result<Vec<Polyline>, Error> {
+/// Flatten an SVG into subpaths in output coordinates, in document order. The flag says whether the subpath is
+/// closed (the duplicate closing vertex is dropped).
+pub fn raw_subpaths(svg: &str, s: &LaserVectorSettings) -> Result<Vec<(Vec<(f64, f64)>, bool)>, Error> {
     if !(s.width_mm > 0.0 && s.height_mm > 0.0) {
         return Err(Error::Settings("width_mm and height_mm must be positive"));
     }
@@ -134,7 +136,7 @@ pub fn polylines(svg: &str, s: &LaserVectorSettings) -> Result<Vec<Polyline>, Er
                 let mut pts: Vec<(f64, f64)> = cur.iter().map(|p| to_out(*p)).collect();
                 pts.dedup();
                 if *closed && pts.first() == pts.last() { pts.pop(); }
-                if pts.len() >= 2 { let is_closed = *closed && pts.len() >= 3; raw.push((pts, is_closed)); }
+                if pts.len() >= 2 { raw.push((pts, *closed)); }
             }
             cur.clear();
             *closed = false;
@@ -151,6 +153,13 @@ pub fn polylines(svg: &str, s: &LaserVectorSettings) -> Result<Vec<Polyline>, Er
         flush(&mut current, &mut closed, &mut raw);
     }
 
+    Ok(raw)
+}
+
+/// Flatten an SVG into polylines in output coordinates, in the reference engine's order.
+pub fn polylines(svg: &str, s: &LaserVectorSettings) -> Result<Vec<Polyline>, Error> {
+    // The laser path treats a two-point closed subpath as open (not verified against the reference).
+    let raw: Vec<_> = raw_subpaths(svg, s)?.into_iter().map(|(p, c)| { let c = c && p.len() >= 3; (p, c) }).collect();
     // 2. Order them like the reference engine: a greedy nearest-neighbour chain that starts with the first
     //    subpath (at its first vertex). The next subpath is the one with a vertex nearest to the current
     //    position; a closed subpath is entered at that vertex, an open one at whichever end is nearer

@@ -265,3 +265,13 @@ Code: `poc/toolpath-rs/src/raster.rs`, test `tests/raster_oracle.rs` (details in
 2. **Honest limits:** the last 6 cases were a blind check; 5 of 6 passed first time and the sixth revealed two bugs (float32 grid size, Luster conversion order), so no number is unbiased any more. The **time estimate is not modelled** (up to 38% off).
 3. **Not covered:** halftone, `greyscale-dot`, vertical scan, brightness/contrast/whiteClip, alpha, flip/rotation. Luban's own JS image processing is preview-only and not needed for output.
 4. Consequence for the plan: the closed engine is replaceable for vector and raster laser jobs; remaining laser work is halftone/dot mode and the G-code text stage. CNC toolpaths are the larger open item.
+
+
+## 16. Phase 2 PoC results: CNC toolpaths in Rust, path mode (2026-12-17)
+
+Code: `poc/toolpath-rs/src/cnc.rs`, test `tests/cnc_oracle.rs`.
+
+1. **CNC path-following jobs are reproduced exactly:** 24/24 oracle cases give an identical command sequence; the time estimate is within 4.4% with an empirical model.
+2. **Blind check:** 6 of 8 new cases passed first time; both failures came from one rule (a closed two-point subpath returns to its start). No unbiased number is left after the fix.
+3. **Not covered, and the harder part:** `outline` (offset by the tool radius with round joins, 14 chords per 90 degrees, entry vertex unexplained), `pocket`/`fill` (inset + hatching, a lift between every row), tabs, V-bit tools, curve flattening parity. These need an offsetting library (`cavalier_contours`) and more probing; the reference's exact behaviour there is a bigger risk than for path mode.
+4. Safety reminder: nothing generated here has been run on a machine. The first cut must be an attended test on scrap material with the Z zero and stop height checked.

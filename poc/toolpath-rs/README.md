@@ -67,6 +67,27 @@ the script; the engine is not in the repo).
   of path lengths and segment counts fits better than ~14%. The reference probably includes acceleration. Do not
   use it for anything but a rough hint until it is modelled from real machine behaviour.
 
+## CNC vector, path mode (`src/cnc.rs`, `tests/cnc_oracle.rs`)
+
+Follows the SVG outline at depth, in passes. `oracle/run_oracle_cnc.py <LunarTPP>` regenerates the 24 cases
+(synthetic SVGs, standard 3.175 mm end mill, A350).
+
+* **24/24 command-for-command identical** to the reference (X/Y/Z within 1 micrometre, feeds exact), bounding box
+  exact (including Z), time estimate within 4.4% (0.7-4.2% on the last 8).
+* Rules found: header is `G90 G21 G0 Z<stop> F<jog>`; subpaths in FILE order, entered at their first vertex (unlike
+  the laser engine, which chains by distance); passes are the outer loop (all subpaths at depth 1, then depth 2, ...),
+  depths are multiples of `stepDown`, the last clipped to `targetDepth`, a step larger than the depth gives one pass;
+  each subpath: rapid to XY, rapid to the safety height (if not already there), `G1 Z-depth F<plunge>`, `G1 ... F<work>`,
+  rapid up to the safety height; one `M3 P100` before the first plunge; `M5`, rapid to the stop height, rapid to
+  X0 Y0. Words are modal (only changed axes and feeds are written). A closed subpath of two points still returns
+  to its start. Z values are float32-truncated by the reference (-0.699 for -0.7).
+* **Blindness:** the last 8 cases were a blind check: 6/8 passed first time; the two failures had one cause (the
+  two-point closed subpath), so they are no longer blind.
+* **Not covered:** `outline` (tool-radius offset; the reference rounds corners with 14 chords per quarter turn and
+  starts at an unexplained vertex), `pocket`/`fill` (hatching inside an inset), tabs, rotary, relief/mesh carving,
+  V-bit tools, curves (the reference flattens a circle into a 16-gon, we are finer).
+* **Time estimate:** empirical (`0.9925 x feed-time + 0.2037 s per rapid move`, assuming the machine starts at Z=0).
+
 ## Licence
 
 AGPL-3.0-or-later. The reference outputs in `oracle/cases/*.expected.json` were produced by Snapmaker's
