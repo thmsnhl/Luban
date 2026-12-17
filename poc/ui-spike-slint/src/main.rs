@@ -348,6 +348,8 @@ enum Drag {
     /// Pressed but not moved far yet: a click, a pan or a move, depending on what comes next.
     Pending { down: Pt, down_mm: Pt, hit: Option<usize>, additive: bool },
     Pan { last: Pt },
+    /// Shift-drag on empty space: a box that selects every shape it touches (added to what was selected before).
+    Band { start: Pt, cur: Pt, base: Vec<usize> },
     Shapes { before: Design, orig: Vec<(usize, Shape)>, kind: Kind, changed: bool },
 }
 
@@ -545,7 +547,7 @@ fn fit(size: Pt, w: u32, h: u32) -> f64 { (w as f64 / (size.0 + 20.0)).min(h as 
 
 /// Drawn on top of the design: the selection's box with its handles, and snapping guide lines.
 #[derive(Default, Clone)]
-struct Overlay { handles: Option<BBox>, guides: Vec<(bool, f64)> }
+struct Overlay { handles: Option<BBox>, guides: Vec<(bool, f64)>, band: Option<BBox> }
 
 fn draw(scene: &Scene, sel: &[(bool, Vec<Vec<Pt>>)], ov: &Overlay, w: u32, h: u32, zoom: f64, pan: Pt, px: f32, rapids: bool, back: Option<&BackView>) -> tiny_skia::Pixmap {
     use tiny_skia::*;
@@ -634,6 +636,16 @@ fn draw(scene: &Scene, sel: &[(bool, Vec<Vec<Pt>>)], ov: &Overlay, w: u32, h: u3
                 pm.fill_path(&path, &white, FillRule::Winding, Transform::identity(), None);
                 pm.stroke_path(&path, &blue, &Stroke { width: 1.5 * px, ..Default::default() }, Transform::identity(), None);
             }
+        }
+    }
+    // the selection box being dragged
+    if let Some(b) = ov.band {
+        let (a, c) = (to((b.0, b.3)), to((b.2, b.1)));
+        let mut rb = PathBuilder::new(); rb.move_to(a.0, a.1); rb.line_to(c.0, a.1); rb.line_to(c.0, c.1); rb.line_to(a.0, c.1); rb.close();
+        if let Some(r) = rb.finish() {
+            let mut f = Paint::default(); f.set_color_rgba8(0x1f, 0x62, 0xe0, 24); pm.fill_path(&r, &f, FillRule::Winding, Transform::identity(), None);
+            let mut o = Paint::default(); o.set_color_rgba8(0x1f, 0x62, 0xe0, 255); o.anti_alias = true;
+            pm.stroke_path(&r, &o, &Stroke { width: 1.0 * px, dash: StrokeDash::new(vec![4.0 * px, 3.0 * px], 0.0), ..Default::default() }, Transform::identity(), None);
         }
     }
     // snapping guides
@@ -743,7 +755,7 @@ fn main() {
     if let Some(p) = arg_value("--save=") { println!("{}", save_svg_file(&doc, std::path::Path::new(&p)).map_or_else(|e| e, |_| format!("gespeichert: {p}"))); }
     show_edit(&app, &ed, &msg);
     let sel0 = selection_rings(&doc, &ed.sel);
-    let ov0 = Overlay { handles: sel_bbox(&doc.shapes, &ed.sel), guides: vec![] };
+    let ov0 = Overlay { handles: sel_bbox(&doc.shapes, &ed.sel), guides: vec![], band: None };
     // laser: --machine=1 [--image=PATH] [--lmode=0|1] [--gcode=PATH]
     if arg_value("--machine=").as_deref() == Some("1") { app.set_machine(1); }
     let image_arg = arg_value("--image=").map(|p| load_image(std::path::Path::new(&p)).unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(2) }));
@@ -891,13 +903,13 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
     let back: Rc<RefCell<Option<Backdrop>>> = Rc::new(RefCell::new(None));
     let gscene: Rc<RefCell<Option<Scene>>> = Rc::new(RefCell::new(None));
     let redraw = {
-        let (view, scene, weak, doc, ed, guides, back, gscene) = (view.clone(), scene.clone(), weak.clone(), doc.clone(), ed.clone(), guides.clone(), back.clone(), gscene.clone());
+        let (view, scene, weak, doc, ed, guides, back, gscene, drag) = (view.clone(), scene.clone(), weak.clone(), doc.clone(), ed.clone(), guides.clone(), back.clone(), gscene.clone(), drag.clone());
         Rc::new(move || {
             let v = view.borrow(); let t = Instant::now();
             let Some(app) = weak.upgrade() else { return };
             let gv = gscene.borrow().is_some();
             let sel = if gv { vec![] } else { selection_rings(&doc.borrow(), &ed.borrow().sel) };
-            let ov = if gv { Overlay::default() } else { Overlay { handles: sel_bbox(&doc.borrow().shapes, &ed.borrow().sel), guides: guides.borrow().clone() } };
+            let ov = if gv { Overlay::default() } else { Overlay { handles: sel_bbox(&doc.borrow().shapes, &ed.borrow().sel), guides: guides.borrow().clone(), band: match &*drag.borrow() { Drag::Band { start, cur, .. } => Some((start.0.min(cur.0), start.1.min(cur.1), start.0.max(cur.0), start.1.max(cur.1))), _ => None } } };
             let off = (app.get_bk_x().trim().replace(',', ".").parse::<f64>().unwrap_or(0.0), app.get_bk_y().trim().replace(',', ".").parse::<f64>().unwrap_or(0.0));
             let bv = back.borrow().as_ref().and_then(|b| back_view(b, doc.borrow().size, off));
             let gs = gscene.borrow(); let sc = scene.borrow(); let pm = draw(gs.as_ref().unwrap_or(&sc), &sel, &ov, v.size.0.max(1), v.size.1.max(1), v.zoom, v.pan, v.scale as f32, app.get_show_rapids(), bv.as_ref());
@@ -1046,6 +1058,7 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
                       show_edit(&app, &e, ""); show_layer(&app, &d, &e);
                       Drag::Shapes { before: d.shapes.clone(), orig: originals(&d.shapes, &e.sel), kind: Kind::Move { start: down_mm }, changed: false }
                   }
+                  None if additive => Drag::Band { start: down_mm, cur: down_mm, base: ed.borrow().sel.clone() },
                   None => Drag::Pan { last: down },
               };
           }
@@ -1053,6 +1066,15 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
               Drag::Pan { last } => {
                   { let mut v = view.borrow_mut(); v.pan.0 += p.0 - last.0; v.pan.1 += p.1 - last.1; }
                   *last = p; drop(dr); redraw();
+              }
+              Drag::Band { start, cur, base } => {
+                  { let v = view.borrow(); let d = doc.borrow(); *cur = xf_of(&v, &d).mm(p); }
+                  let (x0, y0, x1, y1) = (start.0.min(cur.0), start.1.min(cur.1), start.0.max(cur.0), start.1.max(cur.1));
+                  let mut sel = base.clone();
+                  { let d = doc.borrow();
+                    for (i, sh) in d.shapes.shapes.iter().enumerate() { let b = sh.bbox(); if b.0 <= x1 && b.2 >= x0 && b.1 <= y1 && b.3 >= y0 && !sel.contains(&i) { sel.push(i); } }
+                    let mut e = ed.borrow_mut(); e.sel = sel; show_edit(&app, &e, ""); show_layer(&app, &d, &e); }
+                  drop(dr); redraw();
               }
               Drag::Shapes { orig, kind, changed, .. } => {
                   let v = view.borrow(); let mut d = doc.borrow_mut(); let e = ed.borrow();
@@ -1095,6 +1117,7 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
                       after();
                   } else { redraw(); }
               }
+              Drag::Band { .. } => redraw(),
               _ => {}
           }
       }); }
@@ -1433,6 +1456,15 @@ fn simulate(app: &App, window: &Rc<MinimalSoftwareWindow>, view: &Rc<RefCell<Vie
       check("duplicate adds a copy and selects it", doc.borrow().shapes.shapes.len() == n + 1 && ed.borrow().sel == vec![n]);
       app.invoke_edit_undo(); settle(); check("undo removes the copy", doc.borrow().shapes.shapes.len() == n);
       click(at((10.0, 0.0)));
+      { let pr = |pos: LogicalPosition| ev(WindowEvent::PointerMoved { position: pos });
+        let (c0, c1) = (at((70.0, -45.0)), at((-70.0, 45.0)));
+        ed.borrow_mut().sel.clear();
+        let _ = &pr;
+        app.invoke_canvas_down(c0.x, c0.y, true);
+        for k in 1..=6 { let f = k as f32 / 6.0; app.invoke_canvas_move(c0.x + (c1.x - c0.x) * f, c0.y + (c1.y - c0.y) * f, true); }
+        settle();
+        app.invoke_canvas_up(c1.x, c1.y); settle();
+        check("shift-drag box selects the shapes it touches", ed.borrow().sel.len() == doc.borrow().shapes.shapes.len()); }
       app.invoke_select_all(); settle();
       check("select all picks every shape", ed.borrow().sel.len() == doc.borrow().shapes.shapes.len() && ed.borrow().sel.len() >= 2);
       app.invoke_align(0); settle();

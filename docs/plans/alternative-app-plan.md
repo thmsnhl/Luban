@@ -452,3 +452,7 @@ On the canvas: arrow keys nudge the selection 1 mm (Shift: 10 mm, one undo step 
 ## 26. Align
 
 Formen tab › "Ausrichten": with two or more shapes selected, left / centre / right and top / middle / bottom move each shape so that edge (or centre) lines up with the same edge of the whole selection's box. One undo step. Distribute and align-to-bed are not built.
+
+## 27. Selection box
+
+Shift-, Ctrl- or Cmd-drag from empty canvas draws a dashed blue box; every shape whose bounding box touches it is selected, added to what was selected before. A plain drag on empty space still pans. Touching means bounding boxes overlap, so a shape inside another's hole counts as hit.
