@@ -444,3 +444,7 @@ Fields added afterwards: cutting feed (10 to 3000 mm/min), plunge feed (10 to 10
 ## 24. G-code preview
 
 "G-Code ansehen" (CNC and laser panels) shows the text that would be saved or uploaded, and draws the canvas from that text, not from the toolpath: `gpreview.rs` parses the finished file (modal G0/G1, G90/G91, M3/M4/M5, S power) into cutting moves and travel moves. That makes it an independent check between toolpath and file. The side panel lists line count, path length, XY and Z range, and warnings: unknown codes (G2/G3 arcs are not drawn), motion larger than the 320 × 350 mm bed, CNC rapid sideways inside the material, cutting before M3, deeper than the form's depth, spindle or laser still on at the end, a laser file that never burns. Long files show the first 600 and last 100 lines. Editing is locked while the view is open. "No findings" is not a safety statement: the first run is still a supervised scrap test.
+
+## 25. Keyboard shortcuts
+
+On the canvas: Cmd/Ctrl+Z undo, Shift+Cmd/Ctrl+Z or Cmd/Ctrl+Y redo, Delete/Backspace deletes the selection, Esc abandons a drag and restores the shapes without an undo step. Clicking the canvas takes keyboard focus; text fields keep their own keys. Disabled while the G-code view is open.

@@ -245,6 +245,7 @@ export component App inherits Window {
     in-out property <string> mv-y: "0";
     in-out property <string> rot: "90";
     in-out property <string> scl: "150";
+    callback edit-cancel();
     callback edit-undo();
     callback edit-redo();
     in property <string> sel-text: "";
@@ -329,12 +330,23 @@ export component App inherits Window {
                 Image { source: root.preview; width: parent.width; height: parent.height; image-fit: fill;
                     changed width => { root.canvas-size(self.width, self.height); }
                     changed height => { root.canvas-size(self.width, self.height); } }
+                keys := FocusScope {
+                    width: 0px; height: 0px;
+                    key-pressed(e) => {
+                        if (root.gview-open) { return reject; }
+                        if (e.text == Key.Escape) { root.edit-cancel(); return accept; }
+                        if ((e.modifiers.control || e.modifiers.meta) && (e.text == "z" || e.text == "Z")) { if (e.modifiers.shift) { root.edit-redo(); } else { root.edit-undo(); } return accept; }
+                        if ((e.modifiers.control || e.modifiers.meta) && (e.text == "y" || e.text == "Y")) { root.edit-redo(); return accept; }
+                        if (e.text == Key.Delete || e.text == Key.Backspace) { root.edit-delete(); return accept; }
+                        return reject;
+                    }
+                }
                 canvas-ta := TouchArea {
                     mouse-cursor: root.cursor == 1 ? MouseCursor.move : root.cursor == 2 ? MouseCursor.nwse-resize : root.cursor == 3 ? MouseCursor.nesw-resize
                         : root.cursor == 4 ? MouseCursor.ew-resize : root.cursor == 5 ? MouseCursor.ns-resize : root.cursor == 6 ? MouseCursor.grab : MouseCursor.default;
                     pointer-event(e) => {
                         if (e.button == PointerEventButton.left) {
-                            if (e.kind == PointerEventKind.down) { root.canvas-down(self.mouse-x / 1px, self.mouse-y / 1px, e.modifiers.shift || e.modifiers.control || e.modifiers.meta); }
+                            if (e.kind == PointerEventKind.down) { keys.focus(); root.canvas-down(self.mouse-x / 1px, self.mouse-y / 1px, e.modifiers.shift || e.modifiers.control || e.modifiers.meta); }
                             else if (e.kind == PointerEventKind.up) { root.canvas-up(self.mouse-x / 1px, self.mouse-y / 1px); }
                         }
                     }

@@ -1071,6 +1071,13 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
               _ => {}
           }
       }); }
+    // Esc: abandon a drag in progress and put the shapes back as they were
+    { let (doc, drag, guides, after, w) = (doc.clone(), drag.clone(), guides.clone(), after_edit.clone(), weak.clone());
+      app.on_edit_cancel(move || {
+          let Some(_) = w.upgrade() else { return };
+          let cur = std::mem::replace(&mut *drag.borrow_mut(), Drag::Idle);
+          if let Drag::Shapes { before, .. } = cur { { let mut d = doc.borrow_mut(); d.shapes = before; d.sync(); } guides.borrow_mut().clear(); after(); }
+      }); }
     { let (doc, ed, after, weak) = (doc.clone(), ed.clone(), after_edit.clone(), weak.clone());
       app.on_edit_op(move |op| {
           let Some(app) = weak.upgrade() else { return };
@@ -1370,6 +1377,15 @@ fn simulate(app: &App, window: &Rc<MinimalSoftwareWindow>, view: &Rc<RefCell<Vie
     check("one undo step", ed.borrow().hist.can_undo());
     check("the move kept the selection", ed.borrow().sel == vec![1]);
     check("toolpath was recomputed after the drop", app.get_segments() != "0");
+    { let (b0, n0) = (bbox(1), ed.borrow().hist.can_undo());
+      let from = at((b0.0 + 5.0, (b0.1 + b0.3) / 2.0));
+      ev(WindowEvent::PointerMoved { position: from }); ev(WindowEvent::PointerPressed { position: from, button: PointerEventButton::Left });
+      for k in 1..=4 { ev(WindowEvent::PointerMoved { position: LogicalPosition::new(from.x + 20.0 * k as f32, from.y) }); }
+      settle();
+      let moved = (bbox(1).0 - b0.0).abs() > 1.0;
+      app.invoke_edit_cancel();
+      ev(WindowEvent::PointerMoved { position: LogicalPosition::new(from.x + 200.0, from.y) }); ev(WindowEvent::PointerReleased { position: LogicalPosition::new(from.x + 200.0, from.y), button: PointerEventButton::Left }); settle();
+      check("Esc puts a dragged shape back and records nothing", moved && (bbox(1).0 - b0.0).abs() < 1e-9 && ed.borrow().hist.can_undo() == n0); }
     check("a CNC toolpath makes G-code available", app.get_gcode_ready() && app.get_cnc_hint().contains("Z-Null"));
     app.set_tool("4".into()); app.invoke_fields_changed(); settle();
     check("changing a CNC field withdraws the G-code until it is recomputed", !app.get_gcode_ready());
