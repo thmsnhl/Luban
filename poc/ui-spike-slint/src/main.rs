@@ -83,6 +83,7 @@ fn field(s: &str, min: f64, max: f64) -> Result<f64, String> {
 }
 
 fn count(s: &str) -> Result<usize, String> {
+    if s.trim().is_empty() { return Ok(0); } // an empty field means "no tabs"
     let v: usize = s.trim().parse().map_err(|_| "ganze Zahl von 0 bis 50".to_string())?;
     if v > 50 { Err("ganze Zahl von 0 bis 50".into()) } else { Ok(v) }
 }
@@ -215,7 +216,7 @@ fn compute(doc: &Doc, f: &Form) -> Result<(Scene, f64), String> {
     let path_type = match f.mode { 0 => PathType::Path, 1 => PathType::Outline, 2 => PathType::Inside, _ => PathType::Pocket };
     let direction = if f.mode == 1 || f.mode == 2 { if p.climb { Direction::Climb } else { Direction::Conventional } } else { Direction::Native };
     let s = CncPathSettings { width_mm: doc.size.0, height_mm: doc.size.1, target_depth: p.depth, step_down: 1.0, step_over: p.stepover,
-        tool_diameter: p.tool, path_type, direction, tabs: p.tabs, ..Default::default() };
+        tool_diameter: p.tool, path_type, direction, tabs: p.tabs, islands: true, ..Default::default() };
     let tp = cnc_path_toolpath(&doc.svg, &s).map_err(|e| format!("{e:?}"))?;
     let (cuts, tabs, rapids) = toolpath_segments(&tp);
     if cuts.is_empty() && tabs.is_empty() {
@@ -503,6 +504,26 @@ mod tests {
         let xs: Vec<f64> = s.cuts.iter().flat_map(|s| [s.0 .0, s.1 .0]).collect();
         assert!(xs.iter().any(|x| (x - (5.0 + 1.5875)).abs() < 0.01), "no ring round the hole");
         assert!(xs.iter().any(|x| (x - (30.0 - 1.5875)).abs() < 0.01), "no inset plate ring");
+    }
+    #[test]
+    fn pocket_leaves_islands_standing() {
+        let doc = doc_of("<path fill-rule='evenodd' fill='none' stroke='black' d='M30 20H90V60H30Z M55 35H65V45H55Z'/>", 120.0, 80.0);
+        let (s, _) = compute(&doc, &form(POCKET, "3.175", "1", "1")).unwrap();
+        let mut sampled = 0;
+        for (a, b) in &s.cuts {
+            let n = ((b.0 - a.0).hypot(b.1 - a.1) / 0.1).ceil().max(1.0) as usize;
+            for i in 0..=n {
+                let t = i as f64 / n as f64; let (x, y) = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+                assert!((x.abs() - 5.0).max(0.0).hypot((y.abs() - 5.0).max(0.0)) >= 1.5875 - 0.01, "cut at ({x}, {y}) is inside the hole");
+                sampled += 1;
+            }
+        }
+        assert!(sampled > 100);
+    }
+    #[test]
+    fn an_empty_tab_count_means_no_tabs() {
+        let mut f = form(OUTSIDE, "3", "1", "2"); f.v[3] = "".into();
+        assert!(validate(&f).unwrap().tabs.count == 0);
     }
     #[test]
     fn tabs_show_up_as_their_own_stretches() {

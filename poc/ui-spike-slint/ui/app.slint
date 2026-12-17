@@ -111,9 +111,10 @@ component Field {
         Label14 { text: root.label; }
         Rectangle {
             height: 40px; background: Signal.bg; border-radius: Signal.radius-sm; border-width: root.bad ? 2px : 1px; border-color: root.bad ? Signal.alarm : Signal.border-control;
+            TouchArea { mouse-cursor: text; clicked => { ti.focus(); } }
             HorizontalLayout {
                 padding-left: 12px; padding-right: 12px; spacing: 8px;
-                TextInput { text <=> root.value; font-family: "Geist Mono"; font-size: 14px; color: Signal.fg; vertical-alignment: center; }
+                ti := TextInput { text <=> root.value; font-family: "Geist Mono"; font-size: 14px; color: Signal.fg; vertical-alignment: center; horizontal-stretch: 1; min-width: 24px; }
                 if !root.bad: Caption12 { text: root.unit; vertical-alignment: center; }
                 if root.bad: ResetLink { clicked => { root.reset(); } }
             }

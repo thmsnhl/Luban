@@ -24,6 +24,9 @@ pub struct CncPathSettings {
     pub direction: Direction,
     /// Holding tabs for Path/Outline/Inside. `count: 0` means none.
     pub tabs: Tabs,
+    /// Pocket only: leave holes and islands standing (needs nesting-aware offsets). The reference engine ignores them,
+    /// so this is off by default and the oracle tests run without it.
+    pub islands: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PathType { Path, Outline, Inside, Pocket }
@@ -39,7 +42,7 @@ impl Default for CncPathSettings {
     fn default() -> Self {
         Self { width_mm: 0.0, height_mm: 0.0, target_depth: 2.0, step_down: 0.5, safety_height: 1.0, stop_height: 80.0,
             jog_speed: 1500.0, work_speed: 300.0, plunge_speed: 300.0, path_type: PathType::Path, tool_diameter: 3.175, step_over: 0.25,
-            direction: Direction::Native, tabs: Tabs::default() }
+            direction: Direction::Native, tabs: Tabs::default(), islands: false }
     }
 }
 
@@ -73,7 +76,10 @@ pub fn cnc_path_toolpath(svg: &str, s: &CncPathSettings) -> Result<Value, Error>
     let mut contour_from = usize::MAX;
     match s.path_type {
         PathType::Outline => subpaths = outline_rings(&subpaths, s.tool_diameter / 2.0),
-        PathType::Pocket => { let (p, c) = pocket_paths(&subpaths, s.tool_diameter / 2.0, s.step_over, s.height_mm); subpaths = p; contour_from = c; }
+        PathType::Pocket => {
+            let (p, c) = if s.islands { pocket_with_islands(&subpaths, s.tool_diameter / 2.0, s.step_over, s.height_mm) } else { pocket_paths(&subpaths, s.tool_diameter / 2.0, s.step_over, s.height_mm) };
+            subpaths = p; contour_from = c;
+        }
         PathType::Inside => subpaths = inside_rings(&subpaths, s.tool_diameter / 2.0),
         PathType::Path => {}
     }
@@ -275,17 +281,30 @@ pub fn pocket_paths(subpaths: &[(Vec<(f64, f64)>, bool)], radius: f64, step_over
     }
     if n_shapes > 1 { sol = sol.union(&Vec::new(), FillRule::NonZero).expect("union"); }
     let rings: Vec<Vec<(f64, f64)>> = sol.into_iter().filter(|r| r.len() >= 3).map(|r| r.iter().map(|p| (p.x as f64 / SCALE, p.y as f64 / SCALE)).collect()).collect();
+    pocket_from_rings(&rings, step_over, canvas_h)
+}
+
+/// Pocket that leaves holes and islands standing: the region (outer boundaries minus holes, told apart by nesting
+/// depth) is shrunk by the tool radius like in [`inside_rings`], so hole boundaries move outwards, then hatched and
+/// finished with the contour exactly like the reference pocket.
+pub fn pocket_with_islands(subpaths: &[(Vec<(f64, f64)>, bool)], radius: f64, step_over: f64, canvas_h: f64) -> (Vec<(Vec<(f64, f64)>, bool)>, usize) {
+    let rings: Vec<Vec<(f64, f64)>> = inside_rings(subpaths, radius).into_iter().map(|(r, _)| r).collect();
+    pocket_from_rings(&rings, step_over, canvas_h)
+}
+
+/// Rows (even-odd across all rings) and then the contour of every ring.
+fn pocket_from_rings(rings: &[Vec<(f64, f64)>], step_over: f64, canvas_h: f64) -> (Vec<(Vec<(f64, f64)>, bool)>, usize) {
     let mut out = vec![];
     if rings.is_empty() { return (out, usize::MAX); }
     let (mut ymin, mut ymax) = (f64::MAX, f64::MIN);
-    for r in &rings { for p in r { ymin = ymin.min(p.1); ymax = ymax.max(p.1); } }
+    for r in rings { for p in r { ymin = ymin.min(p.1); ymax = ymax.max(p.1); } }
     let y0 = -canvas_h / 2.0;
     let mut k = ((ymin - y0) / step_over).ceil();
     let mut row = 0usize;
     while y0 + k * step_over <= ymax + 1e-9 {
         let y = y0 + k * step_over;
         let mut xs: Vec<f64> = vec![];
-        for r in &rings {
+        for r in rings {
             for i in 0..r.len() {
                 let (a, b) = (r[i], r[(i + 1) % r.len()]);
                 if (a.1 <= y && y < b.1) || (b.1 <= y && y < a.1) { xs.push(a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0)); }

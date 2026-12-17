@@ -112,3 +112,35 @@ fn climb_and_conventional_set_the_travel_direction() {
     assert!(signed_area_of(&r[0].0) < 0.0 && signed_area_of(&r[1].0) > 0.0);
 }
 fn signed_area_of(r: &[(f64, f64)]) -> f64 { (0..r.len()).map(|i| { let (a, b) = (r[i], r[(i + 1) % r.len()]); a.0 * b.1 - b.0 * a.1 }).sum::<f64>() / 2.0 }
+
+#[test]
+fn pocket_with_islands_leaves_the_hole_alone() {
+    // 60x40 plate with a 10x10 hole, as one even-odd path (hole centred on the plate)
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='120' height='80' viewBox='0 0 120 80'><path fill-rule='evenodd' fill='none' stroke='black' d='M30 20H90V60H30Z M55 35H65V45H55Z'/></svg>";
+    let mut s = CncPathSettings { width_mm: 120.0, height_mm: 80.0, target_depth: 1.0, step_down: 1.0, step_over: 1.0, path_type: PathType::Pocket, ..Default::default() };
+    let cut_points = |tp: &serde_json::Value| -> Vec<(f64, f64)> {
+        let (mut x, mut y) = (0.0, 0.0); let mut v = vec![];
+        for c in tp["data"].as_array().unwrap() {
+            if c["G"].is_null() { continue; }
+            let nx = c["X"].as_f64().unwrap_or(x); let ny = c["Y"].as_f64().unwrap_or(y);
+            if c["G"] == 1 && c["Z"].is_null() {
+                // sample along the move: a row can cross the hole without an end point inside it
+                let n = (((nx - x).hypot(ny - y)) / 0.1).ceil().max(1.0) as usize;
+                for i in 1..=n { let t = i as f64 / n as f64; v.push((x + (nx - x) * t, y + (ny - y) * t)); }
+            }
+            x = nx; y = ny;
+        }
+        v
+    };
+    // the tool may not come closer to the hole than its radius (the zone has rounded corners)
+    let in_hole = |p: &(f64, f64)| (p.0.abs() - 5.0).max(0.0).hypot((p.1.abs() - 5.0).max(0.0)) < 1.5875 - 0.01;
+    // the reference engine hatches straight over the hole
+    assert!(cut_points(&cnc_path_toolpath(svg, &s).unwrap()).iter().any(in_hole));
+    s.islands = true;
+    let pts = cut_points(&cnc_path_toolpath(svg, &s).unwrap());
+    let bad: Vec<_> = pts.iter().filter(|p| in_hole(p)).take(5).collect();
+    assert!(!pts.is_empty() && bad.is_empty(), "cut points inside the hole: {bad:?}");
+    // the row through the middle of the hole is cut on both sides of it
+    let row0: Vec<f64> = pts.iter().filter(|p| p.1.abs() < 1e-9).map(|p| p.0).collect();
+    assert!(row0.iter().any(|&x| x > 6.6 && x < 8.0) && row0.iter().any(|&x| x < -6.6 && x > -8.0), "{row0:?}");
+}
