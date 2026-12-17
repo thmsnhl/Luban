@@ -1,0 +1,655 @@
+// Signal design tokens (light theme) as a Slint global. Values from the Signal design system's tokens.json.
+import { Palette } from "std-widgets.slint";
+import "../fonts/Geist-Regular.ttf";
+import "../fonts/Geist-Medium.ttf";
+import "../fonts/Geist-SemiBold.ttf";
+import "../fonts/GeistMono-Regular.ttf";
+
+export global Signal {
+    // 0 follow the system, 1 light, 2 dark
+    in-out property <int> mode: 0;
+    out property <bool> dark: root.mode == 2 || (root.mode == 0 && Palette.color-scheme == ColorScheme.dark);
+    out property <color> bg: root.dark ? #1c1c1e : #ffffff;
+    out property <color> bg-subtle: root.dark ? #141414 : #fafafa;
+    out property <color> bg-muted: root.dark ? #2a2a2c : #f2f2f2;
+    out property <color> border: root.dark ? #2f2f32 : #ebebeb;
+    out property <color> border-control: root.dark ? #6b6b70 : #8f8f8f;
+    out property <color> fg: root.dark ? #f2f2f2 : #0a0a0a;
+    out property <color> fg-muted: root.dark ? #9a9aa0 : #666666;
+    out property <color> primary: root.dark ? #f2f2f2 : #0a0a0a;
+    out property <color> primary-hover: root.dark ? #d0d0d0 : #383838;
+    out property <color> on-primary: root.dark ? #0a0a0a : #ffffff;
+    out property <color> focus: root.dark ? #5b8def : #1f62e0;
+    out property <color> alarm: root.dark ? #f87171 : #dc2626;
+    out property <color> warning: root.dark ? #f5a524 : #f5a524;
+    out property <color> warning-subtle: root.dark ? #3a2a10 : #fff7e6;
+    out property <color> warning-fg: root.dark ? #f5c26b : #9a4d00;
+    out property <color> success: root.dark ? #2dd4bf : #0d9488;
+    out property <color> success-subtle: root.dark ? #0f2e2a : #effcf9;
+    out property <color> success-fg: root.dark ? #5eead4 : #0f766e;
+    out property <color> info-subtle: root.dark ? #2a303b : #eef1f5;
+    out property <color> info-fg: root.dark ? #b8c4dc : #3d4c66;
+    out property <length> radius-sm: 6px;
+    out property <length> radius-md: 8px;
+    out property <length> radius-lg: 12px;
+}
+
+component Label14 inherits Text { font-family: "Geist"; font-size: 14px; font-weight: 500; color: Signal.fg; }
+component Caption12 inherits Text { font-family: "Geist"; font-size: 12px; font-weight: 400; color: Signal.fg-muted; }
+component Mono14 inherits Text { font-family: "Geist Mono"; font-size: 14px; font-weight: 400; color: Signal.fg; }
+
+component Button {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> enabled: true;
+    callback clicked();
+    min-height: 32px;
+    fs := FocusScope {
+        key-pressed(e) => { if (root.enabled && (e.text == Key.Space || e.text == Key.Return)) { root.clicked(); return accept; } return reject; }
+    }
+    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    // Signal focus ring: 2px, offset 2px, only for keyboard focus
+    Rectangle { x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px; border-radius: Signal.radius-sm + 2px;
+        border-width: fs.has-focus ? 2px : 0px; border-color: Signal.focus; }
+    Rectangle {
+        background: !root.enabled ? Signal.bg-muted : root.primary ? (ta.has-hover ? Signal.primary-hover : Signal.primary) : (ta.has-hover ? Signal.bg-muted : Signal.bg);
+        border-radius: Signal.radius-sm;
+        border-width: root.primary ? 0px : 1px;
+        border-color: Signal.border-control;
+        Text { text: root.text; font-family: "Geist"; font-size: 13px; font-weight: 500; color: !root.enabled ? Signal.fg-muted : root.primary ? Signal.on-primary : Signal.fg;
+               horizontal-alignment: center; vertical-alignment: center; }
+    }
+}
+
+component ToolButton {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> on: false;
+    callback clicked();
+    height: 28px;
+    width: lbl.preferred-width + 14px;
+    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    Rectangle {
+        background: root.on ? Signal.info-subtle : (root.enabled && ta.has-hover) ? Signal.bg-muted : transparent;
+        border-radius: Signal.radius-sm;
+        lbl := Text { text: root.text; font-family: "Geist"; font-size: 12px; font-weight: 500; color: !root.enabled ? Signal.border-control : root.on ? Signal.info-fg : Signal.fg; horizontal-alignment: center; vertical-alignment: center; }
+    }
+}
+
+component Sep { width: 1px; height: 18px; Rectangle { background: Signal.border; } }
+
+// Figma-style tab strip: text tabs with an underline on the active one
+component Tabs {
+    in property <[string]> items;
+    in-out property <int> current;
+    height: 40px;
+    Rectangle { y: parent.height - 1px; height: 1px; background: Signal.border; }
+    HorizontalLayout {
+        for item[i] in root.items: Rectangle {
+            Text { text: item; font-family: "Geist"; font-size: 13px; font-weight: i == root.current ? 600 : 500; color: i == root.current ? Signal.fg : Signal.fg-muted; horizontal-alignment: center; vertical-alignment: center; }
+            Rectangle { y: parent.height - 2px; height: 2px; background: i == root.current ? Signal.fg : transparent; }
+            TouchArea { clicked => { root.current = i; } }
+        }
+    }
+}
+
+export struct ShapeRow { name: string, detail: string, selected: bool, layer: int }
+
+component Badge {
+    in property <string> text;
+    in property <color> fill;
+    in property <color> ink;
+    in property <color> dot;
+    height: 24px;
+    width: label.preferred-width + 26px;
+    Rectangle {
+        background: root.fill; border-radius: Signal.radius-sm;
+        Rectangle { x: 8px; y: (parent.height - 6px) / 2; width: 6px; height: 6px; background: root.dot; border-radius: 3px; }
+        label := Text { x: 18px; text: root.text; font-family: "Geist"; font-size: 12px; font-weight: 500; color: root.ink; vertical-alignment: center; height: parent.height; }
+    }
+}
+
+component Segmented {
+    in property <[string]> items;
+    in-out property <int> current;
+    callback changed(int);
+    min-height: 32px;
+    Rectangle {
+        background: Signal.bg-muted; border-radius: Signal.radius-sm;
+        HorizontalLayout {
+            padding: 3px; spacing: 0px;
+            for item[i] in root.items: Rectangle {
+                background: i == root.current ? Signal.bg : transparent;
+                border-radius: Signal.radius-sm;
+                drop-shadow-blur: i == root.current ? 2px : 0px; drop-shadow-color: Signal.dark ? #00000066 : #0000000f; drop-shadow-offset-y: 1px;
+                Text { text: item; font-family: "Geist"; font-size: 13px; font-weight: 500; color: i == root.current ? Signal.fg : Signal.fg-muted; horizontal-alignment: center; vertical-alignment: center; }
+                TouchArea { clicked => { root.current = i; root.changed(i); } }
+            }
+        }
+    }
+}
+
+component ResetLink {
+    callback clicked();
+    width: txt.preferred-width + 8px;
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    txt := Text { text: "Zurücksetzen"; font-family: "Geist"; font-size: 12px; font-weight: 500; vertical-alignment: center;
+                  color: ta.has-hover ? Signal.fg : Signal.alarm; }
+}
+
+component Field {
+    callback reset();
+    in property <string> label;
+    in-out property <string> value;
+    in property <string> unit;
+    in property <string> hint;
+    in property <bool> bad: false;
+    VerticalLayout {
+        spacing: 4px;
+        Caption12 { text: root.label; }
+        Rectangle {
+            height: 32px; background: Signal.bg; border-radius: Signal.radius-sm; border-width: root.bad ? 2px : 1px; border-color: root.bad ? Signal.alarm : Signal.border-control;
+            TouchArea { mouse-cursor: text; clicked => { ti.focus(); } }
+            HorizontalLayout {
+                padding-left: 12px; padding-right: 12px; spacing: 8px;
+                ti := TextInput { text <=> root.value; font-family: "Geist Mono"; font-size: 13px; color: Signal.fg; vertical-alignment: center; horizontal-stretch: 1; min-width: 24px; }
+                if !root.bad: Caption12 { text: root.unit; vertical-alignment: center; }
+                if root.bad: ResetLink { clicked => { root.reset(); } }
+            }
+        }
+        if root.hint != "": Caption12 { text: root.hint; wrap: word-wrap; }
+    }
+}
+
+export component App inherits Window {
+    in property <image> preview;
+    in property <string> draw-time: "";
+    callback canvas-scroll(float, float, float);   // delta-y, x, y
+    callback canvas-size(length, length);
+    callback canvas-down(float, float, bool);      // x, y, add to selection
+    callback canvas-move(float, float, bool);      // x, y, button held
+    callback canvas-up(float, float);
+    in property <int> cursor: 0;                   // 0 arrow, 1 move, 2 diagonal down, 3 diagonal up, 4 horizontal, 5 vertical, 6 grab
+    in-out property <bool> snap: true;
+    callback edit-op(int);                         // 0 union, 1 subtract, 2 intersect, 3 xor
+    callback edit-delete();
+    in-out property <int> machine: 0;              // 0 CNC, 1 Laser
+    callback machine-changed();
+    changed machine => { root.fields-changed(); root.machine-changed(); }
+    callback open-image();
+    callback save-gcode();
+    out property <bool> dark: Signal.dark;
+    changed dark => { root.view-changed(); }
+    callback theme-set(int);
+    callback gview-show();
+    callback pick-shape(int, bool);
+    in property <[ShapeRow]> shape-rows;
+    out property <length> canvas-ox: canvas-card.absolute-position.x;
+    out property <length> canvas-oy: canvas-card.absolute-position.y;
+    out property <length> canvas-w: canvas-card.width;
+    out property <length> canvas-h: canvas-card.height;
+    callback gview-close();
+    in-out property <bool> gview-open: false;
+    in property <string> gview-stats: "";
+    in property <string> gview-warn: "";
+    in property <string> gview-text: "";
+    callback laser-reset(int);
+    in property <[bool]> l-bad;
+    in property <bool> l-many: false;
+    in property <bool> gcode-ready: false;
+    in property <string> cnc-hint: "";
+    in property <string> img-name: "";
+    in property <string> l-note: "";
+    in property <string> seg-unit: "Segmente";
+    in-out property <int> l-mode: 0;               // 0 Linie, 1 Füllen, 2 Bild
+    in-out property <int> l-img-mode: 0;           // 0 S/W, 1 Graustufen
+    in-out property <int> l-invert: 0;
+    in-out property <string> l-power: "60";
+    in-out property <string> l-speed: "800";
+    in-out property <string> l-passes: "1";
+    in-out property <string> l-focus: "0";
+    in-out property <string> l-interval: "0.1";
+    in-out property <string> l-threshold: "128";
+    in-out property <string> l-width: "40";
+    in-out property <string> l-x: "0";
+    in-out property <string> l-y: "0";
+    in-out property <string> l-angle: "0";
+    in-out property <string> l-cell: "1";
+    in property <[bool]> l-used: [true, false, false];
+    in-out property <string> l-power2: "40";
+    in-out property <string> l-speed2: "600";
+    in-out property <string> l-passes2: "1";
+    in-out property <string> l-power3: "20";
+    in-out property <string> l-speed3: "400";
+    in-out property <string> l-passes3: "2";
+    callback set-layer(int);
+    callback mk-connect();
+    callback mk-disconnect();
+    callback mk-refresh();
+    callback mk-upload();
+    in-out property <int> mk-state: 0;             // 0 not connected, 1 connecting, 2 connected
+    in-out property <bool> mk-busy: false;
+    in-out property <string> mk-host: "";
+    in-out property <string> mk-text: "";
+    in-out property <string> mk-info: "";
+    in-out property <string> mk-status: "";
+    callback bk-open();
+    callback bk-mark();
+    callback bk-apply();
+    callback bk-clear();
+    callback bk-view(bool);
+    in-out property <int> bk-state: 0;             // 0 none, 2 marking corners, 3 placed
+    in-out property <int> bk-points: 0;
+    in-out property <string> bk-name: "";
+    in-out property <string> bk-text: "";
+    in-out property <string> bk-w: "320";
+    in-out property <string> bk-h: "350";
+    in-out property <string> bk-x: "0";
+    in-out property <string> bk-y: "0";
+    in-out property <bool> bk-show: true;
+    changed bk-x => { root.view-changed(); }
+    changed bk-y => { root.view-changed(); }
+    changed bk-show => { root.bk-view(root.bk-show); }
+    in-out property <int> sel-layer: 0;
+    in property <bool> sel-round: false;
+    in-out property <string> sel-r: "0";
+    callback set-radius();
+    changed l-power2 => { root.fields-changed(); } changed l-speed2 => { root.fields-changed(); } changed l-passes2 => { root.fields-changed(); }
+    changed l-power3 => { root.fields-changed(); } changed l-speed3 => { root.fields-changed(); } changed l-passes3 => { root.fields-changed(); }
+    changed l-cell => { root.fields-changed(); }
+    changed l-angle => { root.fields-changed(); }
+    changed l-mode => { root.fields-changed(); }
+    changed l-img-mode => { root.fields-changed(); }
+    changed l-invert => { root.fields-changed(); }
+    changed l-power => { root.fields-changed(); }
+    changed l-speed => { root.fields-changed(); }
+    changed l-passes => { root.fields-changed(); }
+    changed l-focus => { root.fields-changed(); }
+    changed l-interval => { root.fields-changed(); }
+    changed l-threshold => { root.fields-changed(); }
+    changed l-width => { root.fields-changed(); }
+    changed l-x => { root.fields-changed(); }
+    changed l-y => { root.fields-changed(); }
+    callback add-shape();
+    in-out property <string> new-r: "0";
+    callback transform(int);                       // 0 move, 1 rotate, 2 scale, 3 mirror horizontally, 4 mirror vertically
+    in-out property <int> panel: 0;
+    in-out property <int> shape-kind: 0;
+    in-out property <string> new-w: "30";
+    in-out property <string> new-h: "20";
+    in-out property <string> new-x: "0";
+    in-out property <string> new-y: "0";
+    in-out property <string> mv-x: "10";
+    in-out property <string> mv-y: "0";
+    in-out property <string> rot: "90";
+    in-out property <string> scl: "150";
+    callback edit-cancel();
+    callback nudge(float, float);
+    callback select-all();
+    callback duplicate();
+    callback align(int);                           // 0 left, 1 centre, 2 right, 3 top, 4 middle, 5 bottom
+    callback edit-undo();
+    callback edit-redo();
+    in property <string> sel-text: "";
+    in property <int> sel-count: 0;
+    in property <bool> can-undo: false;
+    in property <bool> can-redo: false;
+    in property <string> estimate: "–";
+    in property <string> segments: "–";
+    in property <string> error: "";
+    in property <bool> valid: true;
+    callback fields-changed();
+    callback reset-field(int);
+    callback view-changed();
+    in property <[bool]> bad;
+    in property <bool> tabs-active: false;
+    in property <string> file-name: "";
+    in-out property <bool> show-rapids: false;
+    in-out property <int> dir: 0;
+    in-out property <string> tab-count: "0";
+    in-out property <string> tab-width: "4";
+    in-out property <string> tab-height: "1";
+    in-out property <string> feed: "300";
+    in-out property <string> plunge: "300";
+    in-out property <string> step-down: "1";
+    in-out property <string> spindle: "100";
+    changed feed => { root.fields-changed(); } changed plunge => { root.fields-changed(); }
+    changed step-down => { root.fields-changed(); } changed spindle => { root.fields-changed(); }
+    in-out property <string> tool: "3.175";
+    in-out property <string> stepover: "1.0";
+    in-out property <string> depth: "2.0";
+    in-out property <int> mode: 3;
+    callback generate();
+    changed tool => { root.fields-changed(); }
+    changed stepover => { root.fields-changed(); }
+    changed depth => { root.fields-changed(); }
+    changed mode => { root.fields-changed(); }
+    changed dir => { root.fields-changed(); }
+    changed tab-count => { root.fields-changed(); }
+    changed tab-width => { root.fields-changed(); }
+    changed tab-height => { root.fields-changed(); }
+    changed show-rapids => { root.view-changed(); }
+    preferred-width: 1280px; preferred-height: 800px; min-width: 1100px; min-height: 560px;
+    background: Signal.bg-subtle;
+    default-font-family: "Geist";
+    callback menu-open();
+    callback menu-save();
+    callback menu-quit();
+    MenuBar {
+        Menu { title: "Datei";
+            MenuItem { title: "Öffnen …"; activated => { root.menu-open(); } }
+            MenuItem { title: "Bild öffnen …"; activated => { root.open-image(); } }
+            MenuItem { title: "Foto als Unterlage …"; activated => { root.bk-open(); } }
+            MenuItem { title: "Speichern unter …"; activated => { root.menu-save(); } }
+            MenuItem { title: "G-Code speichern …"; activated => { root.save-gcode(); } }
+            MenuItem { title: "Beenden"; activated => { root.menu-quit(); } }
+        }
+        Menu { title: "Ansicht";
+            MenuItem { title: "Einpassen"; activated => { root.canvas-scroll(0, 0, 0); } }
+            MenuItem { title: "Erscheinungsbild: wie das System"; activated => { Signal.mode = 0; root.theme-set(0); } }
+            MenuItem { title: "Erscheinungsbild: hell"; activated => { Signal.mode = 1; root.theme-set(1); } }
+            MenuItem { title: "Erscheinungsbild: dunkel"; activated => { Signal.mode = 2; root.theme-set(2); } }
+        }
+    }
+
+    VerticalLayout {
+        // title bar
+        Rectangle {
+            height: 48px; background: Signal.bg;
+            Rectangle { y: parent.height - 1px; height: 1px; background: Signal.border; }
+            HorizontalLayout {
+                padding-left: 16px; padding-right: 16px; spacing: 12px;
+                Text { text: "Werkbank"; font-family: "Geist"; font-size: 14px; font-weight: 600; color: Signal.fg; vertical-alignment: center; }
+                Caption12 { text: root.file-name; vertical-alignment: center; overflow: elide; max-width: 300px; }
+                Rectangle { horizontal-stretch: 1; }
+                VerticalLayout { alignment: center; Segmented { items: ["CNC", "Laser"]; current <=> root.machine; width: 150px; min-height: 28px; } }
+                VerticalLayout { alignment: center; Caption12 { text: "Snapmaker A350 · " + (root.machine == 0 ? "CNC" : "Laser 10 W"); } }
+                VerticalLayout { alignment: center;
+                    if root.mk-state == 2: Badge { text: "Verbunden"; fill: Signal.success-subtle; ink: Signal.success-fg; dot: Signal.success; }
+                    if root.mk-state != 2: Badge { text: "Getrennt"; fill: Signal.bg-muted; ink: Signal.fg-muted; dot: Signal.fg-muted; } }
+                VerticalLayout { alignment: center; Badge { text: "Nicht an Maschine geprüft"; fill: Signal.warning-subtle; ink: Signal.warning-fg; dot: Signal.warning; } }
+            }
+        }
+        HorizontalLayout {
+            spacing: 0px;
+            // left: layers
+            Rectangle {
+                width: 208px; background: Signal.bg;
+                Rectangle { x: parent.width - 1px; width: 1px; background: Signal.border; }
+                VerticalLayout {
+                    Rectangle { height: 40px;
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Signal.border; }
+                        HorizontalLayout { padding-left: 16px; padding-right: 16px;
+                            Text { text: "Ebenen"; font-family: "Geist"; font-size: 13px; font-weight: 600; color: Signal.fg; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            Caption12 { text: root.shape-rows.length; vertical-alignment: center; } } }
+                    Flickable { content-height: rows.preferred-height + 16px;
+                        rows := VerticalLayout { padding: 8px; spacing: 2px; alignment: start;
+                            if root.shape-rows.length == 0: Caption12 { text: "Noch keine Formen. Datei › Öffnen, oder rechts im Reiter Form eine neue anlegen."; wrap: word-wrap; }
+                            for row[i] in root.shape-rows: Rectangle { height: 36px; border-radius: Signal.radius-sm;
+                                background: row.selected ? Signal.info-subtle : ra.has-hover ? Signal.bg-muted : transparent;
+                                ra := TouchArea { pointer-event(e) => { if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) { root.pick-shape(i, e.modifiers.shift || e.modifiers.control || e.modifiers.meta); } } }
+                                HorizontalLayout { padding-left: 10px; padding-right: 10px; spacing: 8px;
+                                    VerticalLayout { alignment: center; Rectangle { width: 8px; height: 8px; border-radius: 4px;
+                                        background: root.machine == 1 ? (row.layer == 1 ? #d9381e : row.layer == 2 ? #1f62e0 : #8a8a8a) : #8a8a8a; } }
+                                    VerticalLayout { alignment: center; spacing: 0px;
+                                        Text { text: row.name; font-family: "Geist"; font-size: 13px; font-weight: 500; color: row.selected ? Signal.info-fg : Signal.fg; overflow: elide; }
+                                        Text { text: row.detail; font-family: "Geist"; font-size: 11px; color: Signal.fg-muted; overflow: elide; } } } } } }
+                }
+            }
+            // middle: tool row above the canvas
+            VerticalLayout {
+                horizontal-stretch: 1; spacing: 0px;
+                Rectangle { height: 40px; background: Signal.bg; min-width: 0px; clip: true;
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Signal.border; }
+                    HorizontalLayout { padding-left: 12px; padding-right: 12px; spacing: 2px; alignment: center;
+                        VerticalLayout { alignment: center; ToolButton { text: "Vereinen"; enabled: root.sel-count >= 2; clicked => { root.edit-op(0); } } }
+                        VerticalLayout { alignment: center; ToolButton { text: "Abziehen"; enabled: root.sel-count >= 2; clicked => { root.edit-op(1); } } }
+                        VerticalLayout { alignment: center; ToolButton { text: "Schnittmenge"; enabled: root.sel-count >= 2; clicked => { root.edit-op(2); } } }
+                        VerticalLayout { alignment: center; ToolButton { text: "Ausschluss"; enabled: root.sel-count >= 2; clicked => { root.edit-op(3); } } }
+                        VerticalLayout { alignment: center; padding-left: 6px; padding-right: 6px; Sep {} }
+                        VerticalLayout { alignment: center; ToolButton { text: "Duplizieren"; enabled: root.sel-count >= 1; clicked => { root.duplicate(); } } }
+                        VerticalLayout { alignment: center; ToolButton { text: "Löschen"; enabled: root.sel-count >= 1; clicked => { root.edit-delete(); } } }
+                        VerticalLayout { alignment: center; padding-left: 6px; padding-right: 6px; Sep {} }
+                        VerticalLayout { alignment: center; ToolButton { text: "Rückgängig"; enabled: root.can-undo; clicked => { root.edit-undo(); } } }
+                        VerticalLayout { alignment: center; ToolButton { text: "Wiederholen"; enabled: root.can-redo; clicked => { root.edit-redo(); } } }
+                        VerticalLayout { alignment: center; padding-left: 6px; padding-right: 6px; Sep {} }
+                        VerticalLayout { alignment: center; ToolButton { text: "Einrasten"; on: root.snap; clicked => { root.snap = !root.snap; } } }
+                    } }
+            canvas-card := Rectangle {
+                vertical-stretch: 1; background: Signal.bg-subtle; clip: true;
+                Image { source: root.preview; width: parent.width; height: parent.height; image-fit: fill;
+                    changed width => { root.canvas-size(self.width, self.height); }
+                    changed height => { root.canvas-size(self.width, self.height); } }
+                keys := FocusScope {
+                    width: 0px; height: 0px;
+                    key-pressed(e) => {
+                        if (root.gview-open) { return reject; }
+                        if (e.text == Key.Escape) { root.edit-cancel(); return accept; }
+                        if ((e.modifiers.control || e.modifiers.meta) && (e.text == "z" || e.text == "Z")) { if (e.modifiers.shift) { root.edit-redo(); } else { root.edit-undo(); } return accept; }
+                        if ((e.modifiers.control || e.modifiers.meta) && (e.text == "y" || e.text == "Y")) { root.edit-redo(); return accept; }
+                        if ((e.modifiers.control || e.modifiers.meta) && (e.text == "a" || e.text == "A")) { root.select-all(); return accept; }
+                        if ((e.modifiers.control || e.modifiers.meta) && (e.text == "d" || e.text == "D")) { root.duplicate(); return accept; }
+                        if (e.text == Key.LeftArrow) { root.nudge(e.modifiers.shift ? -10 : -1, 0); return accept; }
+                        if (e.text == Key.RightArrow) { root.nudge(e.modifiers.shift ? 10 : 1, 0); return accept; }
+                        if (e.text == Key.UpArrow) { root.nudge(0, e.modifiers.shift ? 10 : 1); return accept; }
+                        if (e.text == Key.DownArrow) { root.nudge(0, e.modifiers.shift ? -10 : -1); return accept; }
+                        if (e.text == Key.Delete || e.text == Key.Backspace) { root.edit-delete(); return accept; }
+                        return reject;
+                    }
+                }
+                canvas-ta := TouchArea {
+                    mouse-cursor: root.cursor == 1 ? MouseCursor.move : root.cursor == 2 ? MouseCursor.nwse-resize : root.cursor == 3 ? MouseCursor.nesw-resize
+                        : root.cursor == 4 ? MouseCursor.ew-resize : root.cursor == 5 ? MouseCursor.ns-resize : root.cursor == 6 ? MouseCursor.grab : MouseCursor.default;
+                    pointer-event(e) => {
+                        if (e.button == PointerEventButton.left) {
+                            if (e.kind == PointerEventKind.down) { keys.focus(); root.canvas-down(self.mouse-x / 1px, self.mouse-y / 1px, e.modifiers.shift || e.modifiers.control || e.modifiers.meta); }
+                            else if (e.kind == PointerEventKind.up) { root.canvas-up(self.mouse-x / 1px, self.mouse-y / 1px); }
+                        }
+                    }
+                    moved => { root.canvas-move(self.mouse-x / 1px, self.mouse-y / 1px, self.pressed); }
+                    scroll-event(e) => { root.canvas-scroll(e.delta-y / 1px, self.mouse-x / 1px, self.mouse-y / 1px); return accept; }
+                }
+                // G-code view: the parsed file drawn on the canvas, its facts and text on the right
+                if root.gview-open: Rectangle { x: parent.width - 380px; y: 0px; width: 380px; height: parent.height; background: Signal.bg; border-width: 1px; border-color: Signal.border;
+                    VerticalLayout { padding: 16px; spacing: 8px;
+                        HorizontalLayout { spacing: 8px;
+                            Text { text: "G-Code"; font-family: "Geist"; font-weight: 600; font-size: 14px; color: Signal.fg; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            Button { text: "Schließen"; clicked => { root.gview-close(); } }
+                        }
+                        Text { text: root.gview-stats; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.fg-muted; }
+                        Text { visible: root.gview-warn != ""; height: root.gview-warn != "" ? self.preferred-height : 0px; text: root.gview-warn; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.alarm; }
+                        Text { visible: root.gview-warn == ""; height: root.gview-warn == "" ? self.preferred-height : 0px; text: "Keine Auffälligkeiten in der Datei gefunden. Das ersetzt keinen Probelauf."; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.fg-muted; }
+                        Rectangle { vertical-stretch: 1; background: Signal.bg-subtle; border-radius: Signal.radius-sm; clip: true;
+                            Flickable { content-width: gt.preferred-width + 16px; content-height: gt.preferred-height + 16px;
+                                gt := Text { x: 8px; y: 8px; text: root.gview-text; font-family: "Geist Mono"; font-size: 11px; color: Signal.fg; } } }
+                    }
+                }
+                Rectangle { visible: !root.gview-open; x: parent.width - 516px; y: 16px; height: 24px; width: 500px; background: Signal.bg; border-radius: Signal.radius-sm; border-width: 1px; border-color: Signal.border;
+                    HorizontalLayout { padding-left: 10px; spacing: 12px; alignment: start;
+                        Rectangle { width: 10px; height: 10px; y: 7px; background: Signal.dark ? #2a2a2c : #ececec; border-width: 1px; border-color: #8a8a8a; }
+                        Caption12 { text: "Form"; vertical-alignment: center; }
+                        if root.machine == 0: Rectangle { width: 10px; height: 10px; y: 7px; background: Signal.dark ? #8fa6cc33 : #5b6f8f33; border-width: 1px; border-color: Signal.dark ? #8fa6cc : #5b6f8f; }
+                        if root.machine == 0: Caption12 { text: "Werkzeug"; vertical-alignment: center; }
+                        if root.machine == 0: Rectangle { width: 14px; height: 2px; y: 11px; background: Signal.dark ? #8fa6cc : #5b6f8f; }
+                        if root.machine == 0: Caption12 { text: "Werkzeugweg"; vertical-alignment: center; }
+                        if root.machine == 0: Rectangle { width: 14px; height: 3px; y: 10px; background: #d97706; }
+                        if root.machine == 0: Caption12 { text: "Steg"; vertical-alignment: center; }
+                        if root.machine == 1: Rectangle { width: 14px; height: 2px; y: 11px; background: Signal.dark ? #fb923c : #c2410c; }
+                        if root.machine == 1: Caption12 { text: "Laser brennt"; vertical-alignment: center; }
+                        rapid-ta := TouchArea { width: rapid-row.preferred-width; mouse-cursor: pointer; clicked => { root.show-rapids = !root.show-rapids; }
+                            rapid-row := HorizontalLayout { spacing: 6px;
+                                Rectangle { width: 12px; height: 12px; y: 6px; border-radius: 3px; border-width: 1px; border-color: Signal.border-control; background: root.show-rapids ? Signal.fg : Signal.bg; }
+                                Caption12 { text: "Eilgang"; vertical-alignment: center; } } } } }
+                Rectangle { x: 16px; y: parent.height - 40px; height: 24px; width: 300px; background: Signal.bg; border-radius: Signal.radius-sm; border-width: 1px; border-color: Signal.border;
+                    Mono14 { text: root.segments + " " + root.seg-unit + " · " + root.draw-time; x: 8px; font-size: 12px; vertical-alignment: center; } }
+                Rectangle { x: 332px; y: parent.height - 40px; height: 24px; width: min(parent.width - 348px, 460px); background: Signal.bg; border-radius: Signal.radius-sm; border-width: 1px; border-color: Signal.border;
+                    Caption12 { text: root.sel-text; x: 8px; width: parent.width - 16px; overflow: elide; vertical-alignment: center; } }
+            }
+            }
+            // right: properties
+            Rectangle {
+                width: 288px; background: Signal.bg;
+                Rectangle { x: 0px; width: 1px; background: Signal.border; }
+                VerticalLayout {
+                    Tabs { items: ["Werkzeugweg", "Form", "Maschine"]; current <=> root.panel; }
+                    Flickable { content-height: lay.preferred-height;
+                    lay := VerticalLayout {
+                    padding: 16px; spacing: 12px; alignment: start;
+                    if root.panel == 0 && root.machine == 0: VerticalLayout { spacing: 16px;
+                    Text { text: "Werkzeugweg"; font-family: "Geist"; font-size: 13px; font-weight: 600; color: Signal.fg; }
+                    Segmented { items: ["Linie", "Außen", "Innen", "Tasche"]; current <=> root.mode; }
+                    if root.mode >= 1: Field { label: "Werkzeugdurchmesser"; value <=> root.tool; unit: "mm"; bad: root.bad[0]; reset => { root.reset-field(0); } }
+                    if root.mode == 3: Field { label: "Zustellung seitlich (Step-over)"; value <=> root.stepover; unit: "mm"; bad: root.bad[1]; hint: "Abstand zwischen zwei Bahnen. Höchstens der Werkzeugdurchmesser."; reset => { root.reset-field(1); } }
+                    if root.mode == 1 || root.mode == 2: VerticalLayout { spacing: 8px;
+                        Label14 { text: "Schnittrichtung"; }
+                        Segmented { items: ["Gleichlauf", "Gegenlauf"]; current <=> root.dir; } }
+                    Field { label: "Frästiefe"; value <=> root.depth; unit: "mm"; bad: root.bad[2]; hint: "Gesamttiefe."; reset => { root.reset-field(2); } }
+                    Field { label: "Tiefe je Durchgang"; value <=> root.step-down; unit: "mm"; bad: root.bad[8]; hint: "Wie tief jeder Durchgang geht. Hartes Material: wenig."; reset => { root.reset-field(8); } }
+                    HorizontalLayout { spacing: 12px;
+                        Field { label: "Vorschub"; value <=> root.feed; unit: "mm/min"; bad: root.bad[6]; hint: "Geschwindigkeit beim Fräsen."; reset => { root.reset-field(6); } }
+                        Field { label: "Eintauchen"; value <=> root.plunge; unit: "mm/min"; bad: root.bad[7]; hint: "Vorschub beim Eintauchen in Z."; reset => { root.reset-field(7); } } }
+                    Field { label: "Spindel"; value <=> root.spindle; unit: "%"; bad: root.bad[9]; hint: "Drehzahl in Prozent des Maximums."; reset => { root.reset-field(9); } }
+                    if root.mode <= 2: Field { label: "Stege"; value <=> root.tab-count; unit: "Stück"; bad: root.bad[3]; hint: "0 = keine. Bleiben stehen, damit das Teil nicht wegrutscht."; reset => { root.reset-field(3); } }
+                    if root.mode <= 2 && root.tabs-active: HorizontalLayout { spacing: 12px;
+                        Field { label: "Stegbreite"; value <=> root.tab-width; unit: "mm"; bad: root.bad[4]; reset => { root.reset-field(4); } }
+                        Field { label: "Steghöhe"; value <=> root.tab-height; unit: "mm"; bad: root.bad[5]; reset => { root.reset-field(5); } } }
+                    Button { text: "Werkzeugweg berechnen"; primary: true; enabled: root.valid; clicked => { root.generate(); } }
+                    Text { visible: root.error != ""; height: root.error != "" ? self.preferred-height : 0px; text: root.error; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.alarm; }
+                    Rectangle { height: 1px; background: Signal.border; }
+                    HorizontalLayout { Caption12 { text: "Geschätzte Zeit"; } Rectangle { horizontal-stretch: 1; } Mono14 { text: root.estimate; } }
+                    Button { text: "G-Code speichern …"; enabled: root.gcode-ready; clicked => { root.save-gcode(); } }
+                    Button { text: "G-Code ansehen"; enabled: root.gcode-ready; clicked => { root.gview-show(); } }
+                    Text { visible: root.l-note != ""; height: root.l-note != "" ? self.preferred-height : 0px; text: root.l-note; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: root.gcode-ready ? Signal.fg-muted : Signal.alarm; }
+                    Text { text: root.cnc-hint; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.fg-muted; }
+                    Rectangle { background: Signal.warning-subtle; border-radius: Signal.radius-sm; height: cwarn.preferred-height + 24px;
+                        cwarn := Text { x: 12px; y: 12px; width: parent.width - 24px; text: "Nicht an der Maschine geprüft. Erster Lauf: Reststück, beaufsichtigt, Schutzbrille, Spindelschutz. Z-Null auf die Materialoberseite, X/Y-Null in die Mitte des Dokuments. Vorschub, Eintauchen und Spindel stehen im Formular: für das Material prüfen."; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.warning-fg; } }
+                    }
+                    if root.panel == 0 && root.machine == 1: VerticalLayout { spacing: 16px;
+                        Text { text: "Laser"; font-family: "Geist"; font-size: 13px; font-weight: 600; color: Signal.fg; }
+                        Segmented { items: ["Linie", "Füllen", "Bild"]; current <=> root.l-mode; }
+                        if root.l-mode == 2: Button { text: "Bild öffnen …"; clicked => { root.open-image(); } }
+                        if root.l-mode == 2: Caption12 { text: root.img-name == "" ? "Noch kein Bild gewählt (PNG oder JPEG)" : root.img-name; wrap: word-wrap; }
+                        if root.l-mode == 2: Segmented { items: ["Schwarz/Weiß", "Graustufen", "Raster"]; current <=> root.l-img-mode; }
+                        if root.l-mode == 2: Segmented { items: ["Dunkel brennt", "Hell brennt"]; current <=> root.l-invert; }
+                        HorizontalLayout { spacing: 12px;
+                            Field { label: "Leistung"; value <=> root.l-power; unit: "%"; bad: root.l-bad[0]; reset => { root.laser-reset(0); } }
+                            Field { label: "Geschwindigkeit"; value <=> root.l-speed; unit: "mm/min"; bad: root.l-bad[1]; reset => { root.laser-reset(1); } } }
+                        HorizontalLayout { spacing: 12px;
+                            Field { label: "Durchgänge"; value <=> root.l-passes; unit: "×"; bad: root.l-bad[2]; reset => { root.laser-reset(2); } }
+                            if root.l-many: Field { label: "Fokus je Durchgang"; value <=> root.l-focus; unit: "mm"; bad: root.l-bad[3]; reset => { root.laser-reset(3); } } }
+                        if root.l-mode >= 1: HorizontalLayout { spacing: 12px;
+                            Field { label: "Linienabstand"; value <=> root.l-interval; unit: "mm"; bad: root.l-bad[4]; reset => { root.laser-reset(4); } }
+                            if root.l-mode == 1: Field { label: "Winkel"; value <=> root.l-angle; unit: "°"; bad: root.l-bad[9]; reset => { root.laser-reset(9); } }
+                            if root.l-mode == 2 && root.l-img-mode == 2: Field { label: "Rasterweite"; value <=> root.l-cell; unit: "mm"; bad: root.l-bad[10]; reset => { root.laser-reset(10); } }
+                            if root.l-mode == 2 && root.l-img-mode == 0: Field { label: "Schwellwert"; value <=> root.l-threshold; bad: root.l-bad[5]; reset => { root.laser-reset(5); } } }
+                        if root.l-mode == 0 && root.l-used[1]: VerticalLayout { spacing: 6px;
+                            Caption12 { text: "Ebene 2"; }
+                            HorizontalLayout { spacing: 8px;
+                            Field { label: "Leistung"; value <=> root.l-power2; unit: "%"; bad: root.l-bad[11]; reset => { root.laser-reset(11); } }
+                            Field { label: "Tempo"; value <=> root.l-speed2; unit: "mm/min"; bad: root.l-bad[12]; reset => { root.laser-reset(12); } }
+                            Field { label: "Durchg."; value <=> root.l-passes2; unit: "×"; bad: root.l-bad[13]; reset => { root.laser-reset(13); } } } }
+                        if root.l-mode == 0 && root.l-used[2]: VerticalLayout { spacing: 6px;
+                            Caption12 { text: "Ebene 3"; }
+                            HorizontalLayout { spacing: 8px;
+                            Field { label: "Leistung"; value <=> root.l-power3; unit: "%"; bad: root.l-bad[14]; reset => { root.laser-reset(14); } }
+                            Field { label: "Tempo"; value <=> root.l-speed3; unit: "mm/min"; bad: root.l-bad[15]; reset => { root.laser-reset(15); } }
+                            Field { label: "Durchg."; value <=> root.l-passes3; unit: "×"; bad: root.l-bad[16]; reset => { root.laser-reset(16); } } } }
+                        if root.l-mode == 1: Caption12 { text: "Füllt geschlossene Formen mit Linien, Löcher bleiben frei. Nur die Umrisse brennen mit „Linie“."; wrap: word-wrap; }
+                        if root.l-mode == 2: Field { label: "Bildbreite"; value <=> root.l-width; unit: "mm"; bad: root.l-bad[6]; hint: "Die Höhe folgt dem Seitenverhältnis des Bilds."; reset => { root.laser-reset(6); } }
+                        if root.l-mode == 2: HorizontalLayout { spacing: 12px;
+                            Field { label: "Mitte X"; value <=> root.l-x; unit: "mm"; bad: root.l-bad[7]; reset => { root.laser-reset(7); } }
+                            Field { label: "Mitte Y"; value <=> root.l-y; unit: "mm"; bad: root.l-bad[8]; reset => { root.laser-reset(8); } } }
+                        Button { text: "Vorschau berechnen"; primary: true; enabled: root.valid; clicked => { root.generate(); } }
+                        Text { visible: root.error != ""; height: root.error != "" ? self.preferred-height : 0px; text: root.error; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.alarm; }
+                        Button { text: "G-Code speichern …"; enabled: root.gcode-ready; clicked => { root.save-gcode(); } }
+                    Button { text: "G-Code ansehen"; enabled: root.gcode-ready; clicked => { root.gview-show(); } }
+                        Text { visible: root.l-note != ""; height: root.l-note != "" ? self.preferred-height : 0px; text: root.l-note; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: root.gcode-ready ? Signal.fg-muted : Signal.alarm; }
+                        Rectangle { background: Signal.warning-subtle; border-radius: Signal.radius-sm; height: warn.preferred-height + 20px;
+                            warn := Text { x: 10px; y: 10px; width: parent.width - 20px; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.warning-fg;
+                                text: "Nicht an der Maschine geprüft. Erster Lauf: Reststück, niedrige Leistung, beaufsichtigt, Schutzbrille. Nullpunkt = Mitte des Dokuments: dort den Laser als Arbeitsnullpunkt setzen."; } }
+                        Rectangle { height: 1px; background: Signal.border; }
+                        HorizontalLayout { Caption12 { text: "Geschätzte Zeit"; } Rectangle { horizontal-stretch: 1; } Mono14 { text: root.estimate; } }
+                    }
+                    if root.panel == 2: VerticalLayout { spacing: 16px;
+                        Text { text: "Maschine"; font-family: "Geist"; font-size: 13px; font-weight: 600; color: Signal.fg; }
+                        Field { label: "Adresse (IP)"; value <=> root.mk-host; hint: "Am Touchscreen: Einstellungen › WLAN. Maschine und Rechner im selben Netz."; }
+                        if root.mk-state != 2: Button { text: root.mk-state == 1 ? "Verbinde …" : "Verbinden"; primary: true; enabled: root.mk-state == 0; clicked => { root.mk-connect(); } }
+                        if root.mk-state == 2: Text { text: root.mk-info; wrap: word-wrap; font-family: "Geist"; font-size: 14px; font-weight: 600; color: Signal.fg; }
+                        if root.mk-state == 2 && root.mk-status != "": Mono14 { text: root.mk-status; }
+                        if root.mk-state == 2: HorizontalLayout { spacing: 12px;
+                            Button { text: "Status"; enabled: !root.mk-busy; clicked => { root.mk-refresh(); } }
+                            Button { text: "Trennen"; clicked => { root.mk-disconnect(); } } }
+                        if root.mk-state == 2: Button { text: "Auf Maschine übertragen"; primary: true; enabled: !root.mk-busy && root.gcode-ready; clicked => { root.mk-upload(); } }
+                        if root.mk-state == 2 && !root.gcode-ready: Caption12 { text: "Übertragen geht mit einem berechneten Werkzeugweg (Reiter Werkzeugweg, berechnen). Die Maschine muss den passenden Kopf haben: CNC-Fräse oder 10-W-Laser."; wrap: word-wrap; }
+                        if root.mk-text != "": Text { text: root.mk-text; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.fg-muted; }
+                        Caption12 { text: "Es gibt hier absichtlich kein Starten, Pausieren oder Stoppen: die Datei wird nur abgelegt und am Touchscreen gestartet."; wrap: word-wrap; }
+                    }
+                    if root.panel == 1: VerticalLayout { spacing: 16px;
+                        Text { text: "Neue Form"; font-family: "Geist"; font-size: 13px; font-weight: 600; color: Signal.fg; }
+                        Segmented { items: ["Rechteck", "Kreis"]; current <=> root.shape-kind; }
+                        HorizontalLayout { spacing: 12px;
+                            Field { label: root.shape-kind == 1 ? "Durchmesser" : "Breite"; value <=> root.new-w; unit: "mm"; }
+                            if root.shape-kind != 1: Field { label: "Höhe"; value <=> root.new-h; unit: "mm"; } }
+                        HorizontalLayout { spacing: 12px;
+                            Field { label: "Mitte X"; value <=> root.new-x; unit: "mm"; }
+                            Field { label: "Mitte Y"; value <=> root.new-y; unit: "mm"; } }
+                        if root.shape-kind == 0: Field { label: "Eckenradius"; value <=> root.new-r; unit: "mm"; hint: "0 = eckig; die halbe kurze Seite ergibt ein Langloch."; }
+                        Caption12 { text: "Maße ab der Mitte des Dokuments; Y zeigt nach oben."; wrap: word-wrap; }
+                        Button { text: "Hinzufügen"; primary: true; clicked => { root.add-shape(); } }
+                        Rectangle { height: 1px; background: Signal.border; }
+                        Text { text: "Auswahl verändern"; font-family: "Geist"; font-size: 13px; font-weight: 600; color: Signal.fg; }
+                        HorizontalLayout { spacing: 12px;
+                            Field { label: "Verschieben X"; value <=> root.mv-x; unit: "mm"; }
+                            Field { label: "Verschieben Y"; value <=> root.mv-y; unit: "mm"; } }
+                        Button { text: "Verschieben"; enabled: root.sel-count >= 1; clicked => { root.transform(0); } }
+                        HorizontalLayout { spacing: 12px; alignment: start;
+                            Field { label: "Drehen"; value <=> root.rot; unit: "°"; }
+                            Field { label: "Skalieren"; value <=> root.scl; unit: "%"; } }
+                        HorizontalLayout { spacing: 12px;
+                            Button { text: "Drehen"; enabled: root.sel-count >= 1; clicked => { root.transform(1); } }
+                            Button { text: "Skalieren"; enabled: root.sel-count >= 1; clicked => { root.transform(2); } } }
+                        HorizontalLayout { spacing: 12px;
+                            Button { text: "Spiegeln ↔"; enabled: root.sel-count >= 1; clicked => { root.transform(3); } }
+                            Button { text: "Spiegeln ↕"; enabled: root.sel-count >= 1; clicked => { root.transform(4); } } }
+                        if root.sel-round: HorizontalLayout { spacing: 12px;
+                            Field { label: "Eckenradius der Auswahl"; value <=> root.sel-r; unit: "mm"; }
+                            VerticalLayout { alignment: end; Button { text: "Setzen"; clicked => { root.set-radius(); } } } }
+                        Text { text: "Ausrichten (an der Auswahl)"; font-family: "Geist"; font-size: 14px; font-weight: 600; color: Signal.fg; }
+                        HorizontalLayout { spacing: 8px;
+                            Button { text: "Links"; enabled: root.sel-count >= 2; clicked => { root.align(0); } }
+                            Button { text: "Mitte"; enabled: root.sel-count >= 2; clicked => { root.align(1); } }
+                            Button { text: "Rechts"; enabled: root.sel-count >= 2; clicked => { root.align(2); } } }
+                        HorizontalLayout { spacing: 8px;
+                            Button { text: "Oben"; enabled: root.sel-count >= 2; clicked => { root.align(3); } }
+                            Button { text: "Mitte"; enabled: root.sel-count >= 2; clicked => { root.align(4); } }
+                            Button { text: "Unten"; enabled: root.sel-count >= 2; clicked => { root.align(5); } } }
+                        Text { text: "Laser-Ebene der Auswahl"; font-family: "Geist"; font-size: 14px; font-weight: 600; color: Signal.fg; }
+                        Segmented { items: ["Ebene 1", "Ebene 2", "Ebene 3"]; current <=> root.sel-layer; changed(i) => { if root.sel-count >= 1 { root.set-layer(i); } } }
+                        Rectangle { height: 1px; background: Signal.border; }
+                        Text { text: "Foto als Unterlage"; font-family: "Geist"; font-size: 13px; font-weight: 600; color: Signal.fg; }
+                        Button { text: root.bk-state == 0 ? "Foto öffnen …" : "Anderes Foto …"; clicked => { root.bk-open(); } }
+                        if root.bk-state == 2: HorizontalLayout { spacing: 12px;
+                            Field { label: "Breite"; value <=> root.bk-w; unit: "mm"; }
+                            Field { label: "Höhe"; value <=> root.bk-h; unit: "mm"; } }
+                        if root.bk-state == 2: HorizontalLayout { spacing: 12px;
+                            Button { text: "Neu markieren"; clicked => { root.bk-mark(); } }
+                            Button { text: "Anwenden"; primary: true; enabled: root.bk-points == 4; clicked => { root.bk-apply(); } } }
+                        if root.bk-state == 3: HorizontalLayout { spacing: 12px;
+                            Field { label: "Foto X"; value <=> root.bk-x; unit: "mm"; }
+                            Field { label: "Foto Y"; value <=> root.bk-y; unit: "mm"; } }
+                        if root.bk-state == 3: HorizontalLayout { spacing: 12px;
+                            Button { text: root.bk-show ? "Ausblenden" : "Einblenden"; clicked => { root.bk-show = !root.bk-show; } }
+                            Button { text: "Neu markieren"; clicked => { root.bk-mark(); } } }
+                        if root.bk-state != 0: Button { text: "Foto entfernen"; clicked => { root.bk-clear(); } }
+                        if root.bk-name != "": Caption12 { text: root.bk-name; wrap: word-wrap; }
+                        if root.bk-text != "": Text { text: root.bk-text; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.fg-muted; }
+                        Text { visible: root.sel-text != ""; text: root.sel-text; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.fg-muted; }
+                    }
+                } }
+                }
+            }
+        }
+    }
+}

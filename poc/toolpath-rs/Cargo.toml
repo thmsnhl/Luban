@@ -1,0 +1,16 @@
+[package]
+name = "luban-toolpath-poc"
+version = "0.0.1"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+description = "Proof of concept: SVG vector -> Snapmaker laser toolpath, checked against a reference engine"
+publish = false
+
+[dependencies]
+usvg = "0.45"
+kurbo = "0.11"
+serde_json = { version = "1", features = ["preserve_order"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+solidmesh-clipper = "0.2"
+
+[dev-dependencies]

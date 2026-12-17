@@ -1,0 +1,13 @@
+{
+ "w": 7.7,
+ "h": 5.1,
+ "mode": "greyscale",
+ "algo": "JarvisJudiceNinke",
+ "grey": "Luma",
+ "invert": false,
+ "thr": 168,
+ "fillInterval": 0.14,
+ "work": 2500,
+ "jog": 2500,
+ "power": 60
+}

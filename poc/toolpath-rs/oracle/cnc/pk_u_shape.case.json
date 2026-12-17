@@ -1,0 +1,23 @@
+{
+ "width": 40,
+ "height": 40,
+ "gcode": {
+  "optimizePath": false,
+  "pathType": "pocket",
+  "stepOver": 1.5,
+  "targetDepth": 1,
+  "stepDown": 0.5,
+  "safetyHeight": 1,
+  "stopHeight": 80,
+  "enableTab": false,
+  "tabWidth": 2,
+  "tabHeight": 1,
+  "tabSpace": 24,
+  "anchor": "Center",
+  "jogSpeed": 1500,
+  "workSpeed": 300,
+  "plungeSpeed": 300,
+  "dwellTime": 5
+ },
+ "toolDiameter": 3.175
+}
