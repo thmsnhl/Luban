@@ -358,6 +358,39 @@ enum Drag {
 fn show_layer(app: &App, doc: &Doc, ed: &Editor) {
     let l = ed.sel.first().and_then(|&i| doc.shapes.shapes.get(i)).map_or(0, |s| s.layer as i32);
     app.set_sel_layer(l);
+    let r = if ed.sel.len() == 1 { doc.shapes.shapes.get(ed.sel[0]).and_then(corner_radius) } else { None };
+    app.set_sel_round(r.is_some());
+    if let Some(r) = r { app.set_sel_r(format!("{}", (r * 100.0).round() / 100.0).into()); }
+}
+
+/// The corner radius of a shape that is a plain or rounded rectangle (as made by "Neue Form"), else None.
+/// Found from the outline itself, so it also works after a file is saved and loaded or the shape was moved.
+fn corner_radius(sh: &Shape) -> Option<f64> {
+    if !sh.closed || sh.rings.len() != 1 || sh.rings[0].len() < 4 { return None; }
+    let pts = &sh.rings[0];
+    let (x0, y0, x1, y1) = sh.bbox(); let (w, h) = (x1 - x0, y1 - y0);
+    if w < 1e-6 || h < 1e-6 { return None; }
+    let left: Vec<f64> = pts.iter().filter(|p| (p.0 - x0).abs() < 1e-6).map(|p| p.1).collect();
+    if left.len() < 2 { return None; }
+    let ext = left.iter().cloned().fold(f64::MIN, f64::max) - left.iter().cloned().fold(f64::MAX, f64::min);
+    let r = ((h - ext) / 2.0).max(0.0);
+    let cand = Shape::rounded_rect((x0 + x1) / 2.0, (y0 + y1) / 2.0, w, h, r);
+    let cp = &cand.rings[0];
+    if cp.len() != pts.len() || !cp.iter().all(|c| pts.iter().any(|p| (p.0 - c.0).abs() < 1e-6 && (p.1 - c.1).abs() < 1e-6)) { return None; }
+    Some(if r < 1e-6 { 0.0 } else { r })
+}
+
+/// Give the selected rectangle new corner radius, keeping its size, place and layer. One undo step.
+fn set_corner_radius(doc: &mut Doc, ed: &mut Editor, r: f64) -> bool {
+    let [i] = ed.sel[..] else { return false };
+    let Some(sh) = doc.shapes.shapes.get(i) else { return false };
+    if corner_radius(sh).is_none() { return false; }
+    let (x0, y0, x1, y1) = sh.bbox(); let layer = sh.layer;
+    let mut new = Shape::rounded_rect((x0 + x1) / 2.0, (y0 + y1) / 2.0, x1 - x0, y1 - y0, r);
+    new.layer = layer;
+    if new == *sh { return false; }
+    ed.hist.record(doc.shapes.clone());
+    doc.shapes.shapes[i] = new; doc.sync(); true
 }
 
 /// The layer list on the left: one row per shape; only touched when something in it changed.
@@ -1169,6 +1202,13 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
             show_edit(&app, &e, ""); show_layer(&app, &d, &e); }
           redraw();
       }); }
+    { let (doc, ed, after, weak) = (doc.clone(), ed.clone(), after_edit.clone(), weak.clone());
+      app.on_set_radius(move || {
+          let Some(app) = weak.upgrade() else { return };
+          match num(&app.get_sel_r(), "Eckenradius", 0.0, 1000.0, " mm") {
+              Ok(r) => { if set_corner_radius(&mut doc.borrow_mut(), &mut ed.borrow_mut(), r) { show_edit(&app, &ed.borrow(), "Eckenradius geändert"); show_layer(&app, &doc.borrow(), &ed.borrow()); after(); } }
+              Err(m) => show_edit(&app, &ed.borrow(), &m) }
+      }); }
     // Esc: abandon a drag in progress and put the shapes back as they were
     { let (doc, drag, guides, after, w) = (doc.clone(), drag.clone(), guides.clone(), after_edit.clone(), weak.clone());
       app.on_edit_cancel(move || {
@@ -1493,6 +1533,12 @@ fn simulate(app: &App, window: &Rc<MinimalSoftwareWindow>, view: &Rc<RefCell<Vie
         settle();
         app.invoke_canvas_up(c1.x, c1.y); settle();
         check("shift-drag box selects the shapes it touches", ed.borrow().sel.len() == doc.borrow().shapes.shapes.len()); }
+      { add_shape(&mut doc.borrow_mut(), &mut ed.borrow_mut(), 0, 30.0, 20.0, 0.0, 0.0, 0.0); let k = ed.borrow().sel[0];
+        { let d = doc.borrow(); show_layer(&app, &d, &ed.borrow()); }
+        let was = doc.borrow().shapes.shapes[k].rings[0].len();
+        app.set_sel_r("5".into()); app.invoke_set_radius(); settle();
+        check("a rectangle's corner radius can be changed in place", app.get_sel_round() && doc.borrow().shapes.shapes[k].rings[0].len() > was && corner_radius(&doc.borrow().shapes.shapes[k]).map_or(false, |r| (r - 5.0).abs() < 1e-6));
+        app.invoke_edit_undo(); app.invoke_edit_undo(); settle(); }
       app.invoke_select_all(); settle();
       check("select all picks every shape", ed.borrow().sel.len() == doc.borrow().shapes.shapes.len() && ed.borrow().sel.len() >= 2);
       app.invoke_align(0); settle();
@@ -1598,6 +1644,22 @@ fn simulate(app: &App, window: &Rc<MinimalSoftwareWindow>, view: &Rc<RefCell<Vie
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn corner_radius_is_found_and_changed() {
+        let mut d = two_squares(); let mut ed = Editor::new();
+        add_shape(&mut d, &mut ed, 0, 30.0, 20.0, 5.0, -4.0, 4.0);
+        let i = ed.sel[0];
+        assert!((corner_radius(&d.shapes.shapes[i]).unwrap() - 4.0).abs() < 1e-6);
+        assert!(set_corner_radius(&mut d, &mut ed, 0.0));
+        assert_eq!(corner_radius(&d.shapes.shapes[i]), Some(0.0));
+        assert!(set_corner_radius(&mut d, &mut ed, 50.0), "too large is limited to half the short side");
+        assert!((corner_radius(&d.shapes.shapes[i]).unwrap() - 10.0).abs() < 1e-6);
+        let b = d.shapes.shapes[i].bbox(); assert!((b.0 - -10.0).abs() < 1e-9 && (b.2 - 20.0).abs() < 1e-9);
+        add_shape(&mut d, &mut ed, 1, 10.0, 10.0, 0.0, 0.0, 0.0);
+        let c = ed.sel[0];
+        assert_eq!(corner_radius(&d.shapes.shapes[c]), None, "a circle has no corners");
+        assert!(!set_corner_radius(&mut d, &mut ed, 2.0));
+    }
     #[test]
     fn feed_plunge_depth_per_pass_and_spindle_are_checked_and_reach_the_toolpath() {
         let mut f = form(OUTSIDE, "3.175", "1.0", "3.0");

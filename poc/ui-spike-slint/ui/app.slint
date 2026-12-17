@@ -244,6 +244,9 @@ export component App inherits Window {
     changed bk-y => { root.view-changed(); }
     changed bk-show => { root.bk-view(root.bk-show); }
     in-out property <int> sel-layer: 0;
+    in property <bool> sel-round: false;
+    in-out property <string> sel-r: "0";
+    callback set-radius();
     changed l-power2 => { root.fields-changed(); } changed l-speed2 => { root.fields-changed(); } changed l-passes2 => { root.fields-changed(); }
     changed l-power3 => { root.fields-changed(); } changed l-speed3 => { root.fields-changed(); } changed l-passes3 => { root.fields-changed(); }
     changed l-cell => { root.fields-changed(); }
@@ -598,6 +601,9 @@ export component App inherits Window {
                         HorizontalLayout { spacing: 12px;
                             Button { text: "Spiegeln ↔"; enabled: root.sel-count >= 1; clicked => { root.transform(3); } }
                             Button { text: "Spiegeln ↕"; enabled: root.sel-count >= 1; clicked => { root.transform(4); } } }
+                        if root.sel-round: HorizontalLayout { spacing: 12px;
+                            Field { label: "Eckenradius der Auswahl"; value <=> root.sel-r; unit: "mm"; }
+                            VerticalLayout { alignment: end; Button { text: "Setzen"; clicked => { root.set-radius(); } } } }
                         Text { text: "Ausrichten (an der Auswahl)"; font-family: "Geist"; font-size: 14px; font-weight: 600; color: Signal.fg; }
                         HorizontalLayout { spacing: 8px;
                             Button { text: "Links"; enabled: root.sel-count >= 2; clicked => { root.align(0); } }
