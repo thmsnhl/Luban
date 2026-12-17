@@ -1,6 +1,6 @@
 # Plan: a fast, native alternative to Snapmaker Luban (Rust, macOS 27+)
 
-Status: draft v2 (Rust-first) · based on upstream `Snapmaker/Luban` `main` @ `db573f5df` (v4.15.2) · nothing below has been built or run on macOS yet. Estimates are rough and assume 1–2 experienced developers.
+Status: draft v3 (Rust-first, **re-scoped to laser + CNC: see section 13, which supersedes the phase order in section 7**) · based on upstream `Snapmaker/Luban` `main` @ `db573f5df` (v4.15.2) · nothing below has been built or run on macOS yet. Estimates are rough and assume 1–2 experienced developers.
 
 ## 1. Why the macOS warning appears
 
@@ -177,3 +177,50 @@ Conclusions:
 2. **Laser/CNC toolpaths are the blocker.** `LunarTPP` has no public source and no arm64 build. Options, in order: (a) ask Snapmaker for the source or an arm64 build (the npm package is AGPL, so source should be available on request); (b) reimplement toolpath generation in Rust, using Luban's own JS toolpath code (`src/server/lib/ToolPathGenerator`) and `LunarTPP`'s observable behaviour as reference.
 3. **`LunarMP` has no licence file.** Before shipping or redistributing it, ask Snapmaker for a licence; do not assume AGPL.
 4. Suggested first message to Snapmaker (needs your approval before sending): request the `LunarTPP` / `LubanEngine` source or arm64 builds, and a licence for `LunarMP`.
+
+## 13. Re-scope: laser and CNC first (3D printing out of v1)
+
+Decision from the owner: the app is primarily for **laser and CNC**, not the full Luban feature set. 3D printing is out of scope for v1 (a `LunarSlicer` sidecar can be added later). The only engine that matters is therefore `LunarTPP`, and the 2D editor becomes the heart of the UI, not the 3D viewport.
+
+### What `LunarTPP` actually does (from its symbols and strings; unconfirmed in detail)
+`LaserProcessorV1/V2`, `CNCProcessor` (incl. image toolpaths), `SVGProcessor`/`SVGSlicer`, `ImageProcessor`, `ToolpathProcessor`, Clipper polygon operations, libjpeg/libpng for raster input, JSON settings in, G-code out. Luban's own JS (`src/server/lib/ToolPathGenerator`, `ToolPath`, `GcodeGenerator`, ~2.7k lines, AGPL, ours to port) handles CNC relief/vector generation, SVG fill and G-code framing. Modes to cover: laser `bw`, `halftone`, `greyscale`, `vector`; CNC `vector`, `greyscale` relief, `mesh`/sculpt, rotation and 4-axis (later).
+
+### Open-source alternatives (licence, stars and activity from GitHub search on 2026-12-17; quality unverified)
+
+| Tool | Does | Licence | Fit |
+| --- | --- | --- | --- |
+| `sameer/svg2gcode` (Rust, 464 stars, active) | SVG vector paths to G-code for lasers/plotters/CNC | MIT | **Good base for laser vector**; no raster engraving or CNC pocketing |
+| `jbuckmccready/cavalier_contours` (Rust, 246 stars) | 2D polyline offsetting and booleans with arcs | Apache-2.0 | **Core of CNC contour/pocket and tool compensation** |
+| `aewallin/opencamlib` (C++, 564 stars) | 3D drop-cutter / waterline for relief and mesh CNC | LGPL-2.1 | Option for `sculpt`/mesh later; needs FFI (a Rust port `opencamlib-rs` exists but has 0 stars) |
+| `aalarchiv/ivacam` (Rust, 16 stars) | DXF/SVG to G-code for mills, lasers, plasma | GPL-3.0 | Closest to a full CAM; small project, read it for ideas or reuse (GPL-3 can be combined with AGPL-3) |
+| Rust `image`/`imageproc` + a dither crate | raster engraving | permissive | Raster modes are simple scanline code; **write ourselves**, no external engine |
+| `LunarTPP` | everything above, Snapmaker-tuned | unknown source | **not shipped, used only as a reference** |
+
+Other Rust laser/CNC projects exist (BurnCraft, cnc-craft, photoncam) but are young and unvetted; treat as reading material, not dependencies. I did not evaluate non-Rust tools in depth.
+
+### Strategy
+1. **No `LunarTPP` dependency in the product.** Build a Rust `luban-toolpath` crate from `svg2gcode` ideas, `cavalier_contours`, Clipper-style polygon ops and our own raster code.
+2. **Use `LunarTPP` as a differential-test oracle.** The Linux binary can run here and the Intel Mac one runs under Rosetta on macOS 27. Feed identical SVG/raster/settings to it and to our crate, then compare path geometry, ordering, power/speed, passes and G-code framing. This de-risks the rewrite without shipping the binary.
+3. **Match Snapmaker machine G-code conventions** (header metadata, laser power mode, Ray inline mode vs switch mode, coordinate systems); verify against real output files.
+4. **The 2D canvas editor is now the main UI risk.** The toolkit spike (section 8) is re-weighted: 2D editor feasibility 35%, 3D viewport (CNC simulation only) 10%, rest unchanged proportionally. This raises the odds of the Tauri fallback.
+
+### Revised phases (supersede section 7)
+
+| # | Phase | Output | Est. |
+| --- | --- | --- | --- |
+| 0 | Stopgap and engine check | done (sections 11, 12) | done |
+| 1 | Toolkit spike, editor-first | 2D canvas (SVG import, select/move/scale, text) plus a toolpath preview in each candidate | 2–3 wks |
+| 2 | Toolpath PoC and oracle harness | Rust crate: SVG vector to laser G-code; test harness that diffs against `LunarTPP` on sample files | 3–4 wks |
+| 3 | Foundations | workspace, CI, signing, Signal theme, app shell, machine profiles (laser/CNC machines only) | 3 wks |
+| 4 | **Laser v1** | editor, vector cut/fill, `bw`/`halftone`/`greyscale` raster, material presets, preview/simulation, export G-code | 8–10 wks |
+| 5 | Connection and send | SACP/SSTP/serial, file transfer, job control, camera aid | 4–6 wks |
+| 6 | **CNC** | contour/pocket/profile with tool library, relief (greyscale), tabs/ramping | 8–10 wks |
+| 7 | Ray, rotation/4-axis, mesh/sculpt, project-file import | remaining workspaces | 6–8 wks |
+| 8 | Beta | a11y, performance, macOS 27 soak | 4 wks |
+
+Rough: **laser v1 in ~5–6 months, laser + CNC in ~9–12 months** (1–2 developers). These replace the earlier estimates.
+
+### Updated decisions needed
+1. Confirm laser/CNC-only scope for v1 (3D printing later or never).
+2. Which Snapmaker laser/CNC machines and modules do you own (A150/A250/A350, 10W/1.6W laser, CNC module, Artisan, J1, Ray)? Decides the oracle test files and the G-code conventions to verify.
+3. Product name, platforms (macOS only first?), extend or fork Signal.
