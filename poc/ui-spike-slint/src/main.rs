@@ -605,12 +605,14 @@ fn fit(size: Pt, w: u32, h: u32) -> f64 { (w as f64 / (size.0 + 20.0)).min(h as 
 
 /// Drawn on top of the design: the selection's box with its handles, and snapping guide lines.
 #[derive(Default, Clone)]
-struct Overlay { handles: Option<BBox>, guides: Vec<(bool, f64)>, band: Option<BBox> }
+struct Overlay { handles: Option<BBox>, guides: Vec<(bool, f64)>, band: Option<BBox>, dark: bool }
 
 fn draw(scene: &Scene, sel: &[(bool, Vec<Vec<Pt>>)], ov: &Overlay, w: u32, h: u32, zoom: f64, pan: Pt, px: f32, rapids: bool, back: Option<&BackView>) -> tiny_skia::Pixmap {
     use tiny_skia::*;
     let mut pm = Pixmap::new(w, h).unwrap();
-    pm.fill(Color::from_rgba8(0xfa, 0xfa, 0xfa, 255));
+    let dark = ov.dark;
+    let ac: (u8, u8, u8) = if dark { (0x8f, 0xa6, 0xcc) } else { (0x5b, 0x6f, 0x8f) };
+    if dark { pm.fill(Color::from_rgba8(0x14, 0x14, 0x14, 255)); } else { pm.fill(Color::from_rgba8(0xfa, 0xfa, 0xfa, 255)); }
     let base = fit(scene.size, w, h) * zoom; // pixels per mm
     let to = |p: Pt| ((w as f64 / 2.0 + pan.0 + p.0 * base) as f32, (h as f64 / 2.0 + pan.1 - p.1 * base) as f32);
     // a photo underneath everything
@@ -624,11 +626,11 @@ fn draw(scene: &Scene, sel: &[(bool, Vec<Vec<Pt>>)], ov: &Overlay, w: u32, h: u3
     let mut grid = PathBuilder::new();
     for i in -gx..=gx { let a = to((i as f64 * 10.0, -gy as f64 * 10.0)); let b = to((i as f64 * 10.0, gy as f64 * 10.0)); grid.move_to(a.0, a.1); grid.line_to(b.0, b.1); }
     for j in -gy..=gy { let a = to((-gx as f64 * 10.0, j as f64 * 10.0)); let b = to((gx as f64 * 10.0, j as f64 * 10.0)); grid.move_to(a.0, a.1); grid.line_to(b.0, b.1); }
-    let mut gp = Paint::default(); gp.set_color_rgba8(0xeb, 0xeb, 0xeb, 255); gp.anti_alias = false;
+    let mut gp = Paint::default(); if dark { gp.set_color_rgba8(0x23, 0x23, 0x25, 255) } else { gp.set_color_rgba8(0xeb, 0xeb, 0xeb, 255) }; gp.anti_alias = false;
     if let Some(g) = grid.finish() { pm.stroke_path(&g, &gp, &Stroke { width: 1.0, ..Default::default() }, Transform::identity(), None); }
     // the design: closed shapes filled light grey (holes stay empty), every outline in a darker grey;
     // with laser layers in use, layers 2 and 3 are tinted red and blue
-    let tint: [([u8; 3], [u8; 3]); 3] = [([0xec, 0xec, 0xec], [0x8a, 0x8a, 0x8a]), ([0xf8, 0xdc, 0xd6], [0xd9, 0x38, 0x1e]), ([0xd9, 0xe4, 0xf8], [0x5b, 0x6f, 0x8f])];
+    let tint: [([u8; 3], [u8; 3]); 3] = if dark { [([0x2a, 0x2a, 0x2c], [0x7a, 0x7a, 0x80]), ([0x4a, 0x24, 0x20], [0xf0, 0x61, 0x4a]), ([0x1f, 0x2f, 0x4f], [0x5b, 0x8d, 0xef])] } else { [([0xec, 0xec, 0xec], [0x8a, 0x8a, 0x8a]), ([0xf8, 0xdc, 0xd6], [0xd9, 0x38, 0x1e]), ([0xd9, 0xe4, 0xf8], [ac.0, ac.1, ac.2])] };
     let coloured = scene.colours && scene.layers.is_some();
     let mut fill: [PathBuilder; 3] = [PathBuilder::new(), PathBuilder::new(), PathBuilder::new()];
     let mut line: [PathBuilder; 3] = [PathBuilder::new(), PathBuilder::new(), PathBuilder::new()];
@@ -668,9 +670,9 @@ fn draw(scene: &Scene, sel: &[(bool, Vec<Vec<Pt>>)], ov: &Overlay, w: u32, h: u3
         let mut pb = PathBuilder::new();
         for r in rings { if r.len() < 3 { continue; } let p0 = to(r[0]); pb.move_to(p0.0, p0.1); for q in &r[1..] { let q = to(*q); pb.line_to(q.0, q.1); } pb.close(); }
         let Some(path) = pb.finish() else { continue };
-        let mut f = Paint::default(); f.set_color_rgba8(0x5b, 0x6f, 0x8f, if *base { 56 } else { 32 }); f.anti_alias = true;
+        let mut f = Paint::default(); f.set_color_rgba8(ac.0, ac.1, ac.2, if *base { 56 } else { 32 }); f.anti_alias = true;
         pm.fill_path(&path, &f, FillRule::EvenOdd, Transform::identity(), None);
-        let mut o = Paint::default(); o.set_color_rgba8(0x5b, 0x6f, 0x8f, 255); o.anti_alias = true;
+        let mut o = Paint::default(); o.set_color_rgba8(ac.0, ac.1, ac.2, 255); o.anti_alias = true;
         let stroke = Stroke { width: 2.5 * px, dash: if *base { None } else { StrokeDash::new(vec![6.0 * px, 4.0 * px], 0.0) }, ..Default::default() };
         pm.stroke_path(&path, &o, &stroke, Transform::identity(), None);
     }
@@ -679,7 +681,7 @@ fn draw(scene: &Scene, sel: &[(bool, Vec<Vec<Pt>>)], ov: &Overlay, w: u32, h: u3
         let xf = Xf { w: w as f64, h: h as f64, base, pan };
         let (a, b) = (to((bb.0, bb.3)), to((bb.2, bb.1)));
         let mut rect = PathBuilder::new(); rect.move_to(a.0, a.1); rect.line_to(b.0, a.1); rect.line_to(b.0, b.1); rect.line_to(a.0, b.1); rect.close();
-        let mut blue = Paint::default(); blue.set_color_rgba8(0x5b, 0x6f, 0x8f, 255); blue.anti_alias = true;
+        let mut blue = Paint::default(); blue.set_color_rgba8(ac.0, ac.1, ac.2, 255); blue.anti_alias = true;
         let mut white = Paint::default(); white.set_color_rgba8(0xff, 0xff, 0xff, 255); white.anti_alias = true;
         if let Some(r) = rect.finish() { pm.stroke_path(&r, &blue, &Stroke { width: 1.0 * px, dash: StrokeDash::new(vec![4.0 * px, 3.0 * px], 0.0), ..Default::default() }, Transform::identity(), None); }
         let rot = handle_px(bb, &xf, Handle::Rotate, 26.0 * px as f64);
@@ -701,8 +703,8 @@ fn draw(scene: &Scene, sel: &[(bool, Vec<Vec<Pt>>)], ov: &Overlay, w: u32, h: u3
         let (a, c) = (to((b.0, b.3)), to((b.2, b.1)));
         let mut rb = PathBuilder::new(); rb.move_to(a.0, a.1); rb.line_to(c.0, a.1); rb.line_to(c.0, c.1); rb.line_to(a.0, c.1); rb.close();
         if let Some(r) = rb.finish() {
-            let mut f = Paint::default(); f.set_color_rgba8(0x5b, 0x6f, 0x8f, 24); pm.fill_path(&r, &f, FillRule::Winding, Transform::identity(), None);
-            let mut o = Paint::default(); o.set_color_rgba8(0x5b, 0x6f, 0x8f, 255); o.anti_alias = true;
+            let mut f = Paint::default(); f.set_color_rgba8(ac.0, ac.1, ac.2, 24); pm.fill_path(&r, &f, FillRule::Winding, Transform::identity(), None);
+            let mut o = Paint::default(); o.set_color_rgba8(ac.0, ac.1, ac.2, 255); o.anti_alias = true;
             pm.stroke_path(&r, &o, &Stroke { width: 1.0 * px, dash: StrokeDash::new(vec![4.0 * px, 3.0 * px], 0.0), ..Default::default() }, Transform::identity(), None);
         }
     }
@@ -740,10 +742,10 @@ fn draw(scene: &Scene, sel: &[(bool, Vec<Vec<Pt>>)], ov: &Overlay, w: u32, h: u3
     // the tool path: first the footprint of the tool (one translucent band as wide as the tool), then the centre line
     let all = scene.cuts.len() + scene.tabs.len();
     let width = if all > 20_000 { 1.0 } else { 1.5 * px };
-    let mut blue = Paint::default(); if scene.laser { blue.set_color_rgba8(0xc2, 0x41, 0x0c, 255); } else { blue.set_color_rgba8(0x5b, 0x6f, 0x8f, 255); } blue.anti_alias = true;
+    let mut blue = Paint::default(); if scene.laser { if dark { blue.set_color_rgba8(0xfb, 0x92, 0x3c, 255) } else { blue.set_color_rgba8(0xc2, 0x41, 0x0c, 255) }; } else { blue.set_color_rgba8(ac.0, ac.1, ac.2, 255); } blue.anti_alias = true;
     if let Some(path) = seg_path(&scene.cuts) {
         if all <= SWATH_MAX && scene.tool_d > 0.0 {
-            let mut swath = Paint::default(); swath.set_color_rgba8(0x5b, 0x6f, 0x8f, 46); swath.anti_alias = true;
+            let mut swath = Paint::default(); swath.set_color_rgba8(ac.0, ac.1, ac.2, 46); swath.anti_alias = true;
             pm.stroke_path(&path, &swath, &Stroke { width: (scene.tool_d * base) as f32, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() }, Transform::identity(), None);
         }
         pm.stroke_path(&path, &blue, &Stroke { width, ..Default::default() }, Transform::identity(), None);
@@ -793,6 +795,11 @@ fn main() {
         window.set_size(PhysicalSize::new(1280, 800));
     }
     let app = App::new().unwrap();
+    // appearance: 0 follow the system, 1 light, 2 dark; remembered in the home folder
+    let theme_path = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".werkbank-theme"));
+    { use slint::Global; let saved = theme_path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| t.trim().parse::<i32>().ok()).filter(|m| (0..=2).contains(m)).unwrap_or(0);
+      Signal::get(&app).set_mode(if std::env::args().any(|a| a == "--dark") { 2 } else { saved }); }
+    { let tp = theme_path.clone(); app.on_theme_set(move |m| { if let Some(p) = &tp { let _ = std::fs::write(p, m.to_string()); } }); }
 
     // the document: an SVG given on the command line (--svg=PATH), otherwise the built-in star
     let doc = match arg_value("--svg=") { Some(p) => read_svg_file(std::path::Path::new(&p)).unwrap_or_else(|e| { eprintln!("{e}"); star_doc() }), None => star_doc() };
@@ -813,7 +820,7 @@ fn main() {
     if let Some(p) = arg_value("--save=") { println!("{}", save_svg_file(&doc, std::path::Path::new(&p)).map_or_else(|e| e, |_| format!("gespeichert: {p}"))); }
     show_edit(&app, &ed, &msg);
     let sel0 = selection_rings(&doc, &ed.sel);
-    let ov0 = Overlay { handles: sel_bbox(&doc.shapes, &ed.sel), guides: vec![], band: None };
+    let ov0 = Overlay { handles: sel_bbox(&doc.shapes, &ed.sel), guides: vec![], band: None, dark: std::env::args().any(|a| a == "--dark") };
     // laser: --machine=1 [--image=PATH] [--lmode=0|1] [--gcode=PATH]
     if arg_value("--machine=").as_deref() == Some("1") { app.set_machine(1); }
     let image_arg = arg_value("--image=").map(|p| load_image(std::path::Path::new(&p)).unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(2) }));
@@ -970,7 +977,8 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
             set_rows(&app, &doc.borrow(), &ed.borrow(), &rows_cache);
             let gv = gscene.borrow().is_some();
             let sel = if gv { vec![] } else { selection_rings(&doc.borrow(), &ed.borrow().sel) };
-            let ov = if gv { Overlay::default() } else { Overlay { handles: sel_bbox(&doc.borrow().shapes, &ed.borrow().sel), guides: guides.borrow().clone(), band: match &*drag.borrow() { Drag::Band { start, cur, .. } => Some((start.0.min(cur.0), start.1.min(cur.1), start.0.max(cur.0), start.1.max(cur.1))), _ => None } } };
+            let mut ov = if gv { Overlay::default() } else { Overlay { handles: sel_bbox(&doc.borrow().shapes, &ed.borrow().sel), guides: guides.borrow().clone(), dark: false, band: match &*drag.borrow() { Drag::Band { start, cur, .. } => Some((start.0.min(cur.0), start.1.min(cur.1), start.0.max(cur.0), start.1.max(cur.1))), _ => None } } };
+            ov.dark = app.get_dark();
             let off = (app.get_bk_x().trim().replace(',', ".").parse::<f64>().unwrap_or(0.0), app.get_bk_y().trim().replace(',', ".").parse::<f64>().unwrap_or(0.0));
             let bv = back.borrow().as_ref().and_then(|b| back_view(b, doc.borrow().size, off));
             let gs = gscene.borrow(); let sc = scene.borrow(); let pm = draw(gs.as_ref().unwrap_or(&sc), &sel, &ov, v.size.0.max(1), v.size.1.max(1), v.zoom, v.pan, v.scale as f32, app.get_show_rapids(), bv.as_ref());

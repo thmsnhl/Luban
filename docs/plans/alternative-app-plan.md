@@ -466,3 +466,7 @@ Update to 28: "Langloch" is gone as its own shape. A rectangle has an "Eckenradi
 Update to 28: with one plain or rounded rectangle selected, the Form tab shows "Eckenradius der Auswahl" and a "Setzen" button. The radius is read back from the outline itself (so it works after saving, loading and moving), the size, place and laser layer stay, one undo step. Rotated rectangles and rectangles that have been combined with other shapes are not recognised.
 
 Update to 28: moving, mirroring and scaling (handles or the Skalieren field) a rounded rectangle rebuilds it from its new box with the same corner radius, so width and height change separately from the radius and the fields stay. Rotating turns it into a plain outline (no more radius field). The two flaky tests were a shared temp folder name; fixed.
+
+## 29. Dark theme
+
+All Signal tokens have a dark value (panels #1c1c1e, canvas #141414, text #f2f2f2, lighter focus blue and status colours). Ansicht › Erscheinungsbild: wie das System (default, follows macOS), hell, dunkel; the choice is kept in `~/.werkbank-theme`. The canvas is drawn with its own dark palette (grid, shape tints, layer tints, slate-blue accent lightened, laser orange lightened), and redraws when the theme flips. `--dark` forces it for headless screenshots. Not checked: the laser layer tints and photo backdrop in dark, and the macOS system switch at runtime.
