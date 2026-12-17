@@ -182,6 +182,16 @@ export component App inherits Window {
     in-out property <string> l-speed3: "400";
     in-out property <string> l-passes3: "2";
     callback set-layer(int);
+    callback mk-connect();
+    callback mk-disconnect();
+    callback mk-refresh();
+    callback mk-upload();
+    in-out property <int> mk-state: 0;             // 0 not connected, 1 connecting, 2 connected
+    in-out property <bool> mk-busy: false;
+    in-out property <string> mk-host: "";
+    in-out property <string> mk-text: "";
+    in-out property <string> mk-info: "";
+    in-out property <string> mk-status: "";
     callback bk-open();
     callback bk-mark();
     callback bk-apply();
@@ -292,7 +302,9 @@ export component App inherits Window {
                 Caption12 { text: "Snapmaker 2.0 A350 · " + (root.machine == 0 ? "CNC" : "Laser 10 W") + " · " + root.file-name; vertical-alignment: center; }
                 VerticalLayout { alignment: center; Segmented { items: ["CNC", "Laser"]; current <=> root.machine; width: 170px; min-height: 32px; } }
                 Rectangle { horizontal-stretch: 1; }
-                VerticalLayout { alignment: center; Badge { text: "Verbunden"; fill: Signal.success-subtle; ink: Signal.success-fg; dot: Signal.success; } }
+                VerticalLayout { alignment: center;
+                    if root.mk-state == 2: Badge { text: "Maschine verbunden"; fill: Signal.success-subtle; ink: Signal.success-fg; dot: Signal.success; }
+                    if root.mk-state != 2: Badge { text: "Maschine nicht verbunden"; fill: Signal.bg-muted; ink: Signal.fg-muted; dot: Signal.fg-muted; } }
                 VerticalLayout { alignment: center; Badge { text: "Nicht an Maschine geprüft"; fill: Signal.warning-subtle; ink: Signal.warning-fg; dot: Signal.warning; } }
             }
         }
@@ -356,7 +368,7 @@ export component App inherits Window {
                 Flickable { content-height: lay.preferred-height;
                 lay := VerticalLayout {
                     padding: 24px; spacing: 16px; alignment: start;
-                    Segmented { items: ["Werkzeugweg", "Formen"]; current <=> root.panel; }
+                    Segmented { items: ["Werkzeugweg", "Formen", "Maschine"]; current <=> root.panel; }
                     if root.panel == 0 && root.machine == 0: VerticalLayout { spacing: 16px;
                     Text { text: "Werkzeugweg"; font-family: "Geist"; font-size: 20px; font-weight: 600; color: Signal.fg; }
                     Segmented { items: ["Linie", "Außen", "Innen", "Tasche"]; current <=> root.mode; }
@@ -419,6 +431,20 @@ export component App inherits Window {
                                 text: "Nicht an der Maschine geprüft. Erster Lauf: Reststück, niedrige Leistung, beaufsichtigt, Schutzbrille. Nullpunkt = Mitte des Dokuments: dort den Laser als Arbeitsnullpunkt setzen."; } }
                         Rectangle { height: 1px; background: Signal.border; }
                         HorizontalLayout { Caption12 { text: "Geschätzte Zeit"; } Rectangle { horizontal-stretch: 1; } Mono14 { text: root.estimate; } }
+                    }
+                    if root.panel == 2: VerticalLayout { spacing: 16px;
+                        Text { text: "Maschine"; font-family: "Geist"; font-size: 20px; font-weight: 600; color: Signal.fg; }
+                        Field { label: "Adresse (IP)"; value <=> root.mk-host; hint: "Am Touchscreen: Einstellungen › WLAN. Maschine und Rechner im selben Netz."; }
+                        if root.mk-state != 2: Button { text: root.mk-state == 1 ? "Verbinde …" : "Verbinden"; primary: true; enabled: root.mk-state == 0; clicked => { root.mk-connect(); } }
+                        if root.mk-state == 2: Text { text: root.mk-info; wrap: word-wrap; font-family: "Geist"; font-size: 14px; font-weight: 600; color: Signal.fg; }
+                        if root.mk-state == 2 && root.mk-status != "": Mono14 { text: root.mk-status; }
+                        if root.mk-state == 2: HorizontalLayout { spacing: 12px;
+                            Button { text: "Status"; enabled: !root.mk-busy; clicked => { root.mk-refresh(); } }
+                            Button { text: "Trennen"; clicked => { root.mk-disconnect(); } } }
+                        if root.mk-state == 2: Button { text: "Auf Maschine übertragen"; primary: true; enabled: !root.mk-busy && root.gcode-ready && root.machine == 1; clicked => { root.mk-upload(); } }
+                        if root.mk-state == 2 && !(root.gcode-ready && root.machine == 1): Caption12 { text: "Übertragen geht mit einer berechneten Laser-Vorschau (Reiter Werkzeugweg, Laser, Vorschau berechnen). CNC-G-Code gibt es noch nicht."; wrap: word-wrap; }
+                        if root.mk-text != "": Text { text: root.mk-text; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.fg-muted; }
+                        Caption12 { text: "Es gibt hier absichtlich kein Starten, Pausieren oder Stoppen: die Datei wird nur abgelegt und am Touchscreen gestartet."; wrap: word-wrap; }
                     }
                     if root.panel == 1: VerticalLayout { spacing: 16px;
                         Text { text: "Neue Form"; font-family: "Geist"; font-size: 20px; font-weight: 600; color: Signal.fg; }

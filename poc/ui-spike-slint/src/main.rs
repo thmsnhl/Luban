@@ -13,6 +13,7 @@ use std::time::Instant;
 mod backdrop;
 mod drag;
 mod laser;
+mod link;
 use drag::{angle_deg, apply as apply_tf, centre, cursor_for, handle_px, hit_handle, rotate_for, scale_for, snap_move, union_bbox, BBox, Handle, Tf, Xf, HANDLES};
 
 slint::include_modules!();
@@ -1158,11 +1159,101 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
               Err(e) => app.set_error(format!("{}: {e}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).into()),
           }
       }); }
+    // machine panel: connect over the network, read the status, put the planned G-code on the machine. Never starts a job.
+    {
+        #[derive(Default)]
+        struct LinkState { host: String, token: Option<String>, info: Option<Value>, refuse: Option<String> }
+        let link: std::sync::Arc<std::sync::Mutex<LinkState>> = Default::default();
+        if let Some(path) = link::config_path() { let (h, t) = link::load(&path); app.set_mk_host(h.into()); link.lock().unwrap().token = t; }
+        { let (link, w) = (link.clone(), weak.clone());
+          app.on_mk_connect(move || {
+              let Some(a) = w.upgrade() else { return };
+              let host = a.get_mk_host().trim().to_string();
+              if host.is_empty() { a.set_mk_text("Adresse der Maschine eintragen (IP, siehe Touchscreen: Einstellungen › WLAN)".into()); return; }
+              a.set_mk_state(1); a.set_mk_busy(true); a.set_mk_text("Verbinde …".into());
+              let token = { let mut l = link.lock().unwrap(); l.host = host.clone(); l.token.clone() };
+              let (link, w) = (link.clone(), w.clone());
+              std::thread::spawn(move || {
+                  let say = |t: String, state: i32, busy: bool| { let _ = w.upgrade_in_event_loop(move |a| { a.set_mk_text(t.into()); a.set_mk_state(state); a.set_mk_busy(busy); }); };
+                  let mut token = token;
+                  for round in 0..20 {
+                      match machine_link::connect(&host, token.as_deref()) {
+                          Ok(machine_link::Connect::Connected { token: t, info }) => {
+                              let (desc, refuse) = link::describe(&info);
+                              let st = machine_link::status(&host, &t).map(|s| link::status_line(&s)).unwrap_or_else(|e| e);
+                              if let Some(path) = link::config_path() { let _ = link::save(&path, &host, Some(&t)); }
+                              { let mut l = link.lock().unwrap(); l.token = Some(t); l.info = Some(info); l.refuse = refuse.clone(); }
+                              let _ = w.upgrade_in_event_loop(move |a| {
+                                  a.set_mk_state(2); a.set_mk_busy(false); a.set_mk_info(desc.into()); a.set_mk_status(st.into());
+                                  a.set_mk_text(refuse.unwrap_or_else(|| "Verbunden. Übertragen legt die Datei nur ab, gestartet wird am Touchscreen.".into()).into());
+                              });
+                              return;
+                          }
+                          Ok(machine_link::Connect::WaitingForTouchscreen { token: t }) => {
+                              token = t;
+                              say(format!("Verbindung am Touchscreen der Maschine bestätigen … ({}/20)", round + 1), 1, true);
+                              std::thread::sleep(std::time::Duration::from_secs(3));
+                          }
+                          Ok(machine_link::Connect::Refused(m)) => { say(format!("Abgelehnt: {m}"), 0, false); return; }
+                          Err(e) => { say(e, 0, false); return; }
+                      }
+                  }
+                  say("Niemand hat am Touchscreen bestätigt".into(), 0, false);
+              });
+          }); }
+        { let (link, w) = (link.clone(), weak.clone());
+          app.on_mk_disconnect(move || {
+              let Some(a) = w.upgrade() else { return };
+              a.set_mk_state(0); a.set_mk_info("".into()); a.set_mk_status("".into()); a.set_mk_text("Getrennt".into());
+              let (host, token) = { let mut l = link.lock().unwrap(); l.info = None; l.refuse = None; (l.host.clone(), l.token.clone()) };
+              if let Some(t) = token { std::thread::spawn(move || { let _ = machine_link::disconnect(&host, &t); }); }
+          }); }
+        { let (link, w) = (link.clone(), weak.clone());
+          app.on_mk_refresh(move || {
+              let Some(a) = w.upgrade() else { return };
+              let (host, token) = { let l = link.lock().unwrap(); (l.host.clone(), l.token.clone().unwrap_or_default()) };
+              a.set_mk_busy(true);
+              let w = w.clone();
+              std::thread::spawn(move || {
+                  let r = machine_link::status(&host, &token).map(|s| link::status_line(&s));
+                  let _ = w.upgrade_in_event_loop(move |a| { a.set_mk_busy(false); match r { Ok(t) => a.set_mk_status(t.into()), Err(e) => { a.set_mk_state(0); a.set_mk_text(format!("{e} (Verbindung verloren, neu verbinden)").into()); } } });
+              });
+          }); }
+        { let (link, plan, doc, w) = (link.clone(), plan.clone(), doc.clone(), weak.clone());
+          app.on_mk_upload(move || {
+              let Some(a) = w.upgrade() else { return };
+              let guard = plan.borrow();
+              let Some((pl, p)) = guard.as_ref() else { a.set_mk_text("Erst im Laser-Reiter die Vorschau berechnen".into()); return };
+              if let Some(m) = laser::too_big(pl) { a.set_mk_text(m.into()); return; }
+              let (host, token, refuse) = { let l = link.lock().unwrap(); (l.host.clone(), l.token.clone().unwrap_or_default(), l.refuse.clone()) };
+              if let Some(m) = refuse { a.set_mk_text(m.into()); return; }
+              let name = link::upload_name(&doc.borrow().name);
+              let text = laser::gcode(pl, p, "Generated by Werkbank");
+              a.set_mk_busy(true); a.set_mk_text(format!("Übertrage {name} …").into());
+              let w = w.clone();
+              std::thread::spawn(move || {
+                  let r = machine_link::upload(&host, &token, &name, text.as_bytes());
+                  let _ = w.upgrade_in_event_loop(move |a| { a.set_mk_busy(false); a.set_mk_text(match r {
+                      Ok(()) => format!("{name} liegt auf der Maschine. Am Touchscreen: Datei wählen, Nullpunkt und Material prüfen, dann starten."),
+                      Err(e) => e }.into()); });
+              });
+          }); }
+    }
     if app.get_machine() == 1 { refresh_laser(&app, &llast); } else { refresh(&app, &last); }
     show_edit(&app, &ed.borrow(), "");
+    // --auto-link=HOST (test aid, windowed): connect, wait, upload, report on stdout, quit
+    let auto_timers = if let Some(host) = arg_value("--auto-link=") {
+        app.set_mk_host(host.into());
+        let t1 = slint::Timer::default(); let t2 = slint::Timer::default(); let t3 = slint::Timer::default();
+        { let w = weak.clone(); t1.start(slint::TimerMode::SingleShot, std::time::Duration::from_millis(500), move || { if let Some(a) = w.upgrade() { a.invoke_mk_connect(); } }); }
+        { let w = weak.clone(); t2.start(slint::TimerMode::SingleShot, std::time::Duration::from_millis(8000), move || { if let Some(a) = w.upgrade() { println!("state {} | {} | {} | {}", a.get_mk_state(), a.get_mk_info(), a.get_mk_status(), a.get_mk_text()); a.invoke_generate(); a.invoke_mk_upload(); } }); }
+        { let w = weak.clone(); t3.start(slint::TimerMode::SingleShot, std::time::Duration::from_millis(10000), move || { if let Some(a) = w.upgrade() { println!("after upload: {}", a.get_mk_text()); let _ = a.hide(); } }); }
+        Some((t1, t2, t3))
+    } else { None };
     redraw();
     if let Some(window) = sim { return simulate(&app, &window, &view, &doc, &ed, &drag, &plan); }
     app.run().unwrap();
+    drop(auto_timers);
 }
 
 
