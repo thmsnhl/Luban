@@ -8,9 +8,14 @@ use serde_json::{json, Value};
 pub type Pt = (f64, f64);
 pub type Seg = (Pt, Pt);
 
-/// Field order: power, speed, passes, focus step per pass, line interval, threshold, image width, centre X, centre Y.
-pub const NAMES: [&str; 9] = ["Leistung", "Geschwindigkeit", "Durchgänge", "Fokus je Durchgang", "Linienabstand", "Schwellwert", "Bildbreite", "Mitte X", "Mitte Y"];
-pub type Errs = [Option<String>; 9];
+/// Field order: power, speed, passes, focus step per pass, line interval, threshold, image width, centre X, centre Y, hatch angle.
+pub const NAMES: [&str; 10] = ["Leistung", "Geschwindigkeit", "Durchgänge", "Fokus je Durchgang", "Linienabstand", "Schwellwert", "Bildbreite", "Mitte X", "Mitte Y", "Winkel"];
+pub type Errs = [Option<String>; 10];
+
+/// The three laser modes: burn along lines, fill closed shapes with parallel lines, engrave an image.
+pub const LINE: i32 = 0;
+pub const FILL: i32 = 1;
+pub const IMAGE: i32 = 2;
 
 /// Beds and limits of the Snapmaker 2.0 A350 with the 10 W laser.
 pub const BED: (f64, f64) = (320.0, 350.0);
@@ -18,19 +23,19 @@ pub const MAX_CELLS: f64 = 25_000_000.0;
 
 #[derive(Clone, Debug)]
 pub struct LForm {
-    /// 0 = Linie (vector), 1 = Bild (raster)
+    /// [`LINE`], [`FILL`] or [`IMAGE`]
     pub mode: i32,
     /// 0 = black and white, 1 = greyscale (dithered)
     pub img_mode: i32,
     /// 0 = dark burns, 1 = light burns
     pub invert: i32,
-    pub v: [String; 9],
+    pub v: [String; 10],
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LParams {
     pub power: f64, pub speed: f64, pub passes: usize, pub pass_depth: f64,
-    pub interval: f64, pub threshold: f64, pub width: f64, pub x: f64, pub y: f64,
+    pub interval: f64, pub threshold: f64, pub width: f64, pub x: f64, pub y: f64, pub angle: f64,
 }
 
 fn num(s: &str, min: f64, max: f64, unit: &str) -> Result<f64, String> {
@@ -44,10 +49,10 @@ fn whole(s: &str, min: usize, max: usize) -> Result<usize, String> {
     if v < min || v > max { Err(format!("ganze Zahl von {min} bis {max}")) } else { Ok(v) }
 }
 
-/// Which fields apply: the line interval, width and position only for an image, the threshold only for black and
-/// white, the focus step only with more than one pass.
-pub fn visible(mode: i32, img_mode: i32, many_passes: bool) -> [bool; 9] {
-    [true, true, true, many_passes, mode == 1, mode == 1 && img_mode == 0, mode == 1, mode == 1, mode == 1]
+/// Which fields apply: the line interval for fill and image, the hatch angle only for fill, width and position only for
+/// an image, the threshold only for black and white, the focus step only with more than one pass.
+pub fn visible(mode: i32, img_mode: i32, many_passes: bool) -> [bool; 10] {
+    [true, true, true, many_passes, mode != LINE, mode == IMAGE && img_mode == 0, mode == IMAGE, mode == IMAGE, mode == IMAGE, mode == FILL]
 }
 
 pub fn validate(f: &LForm) -> Result<LParams, Errs> {
@@ -63,8 +68,9 @@ pub fn validate(f: &LForm) -> Result<LParams, Errs> {
     let width = v(6, num(&f.v[6], 1.0, BED.0, " mm"), 10.0);
     let x = v(7, num(&f.v[7], -400.0, 400.0, " mm"), 0.0);
     let y = v(8, num(&f.v[8], -400.0, 400.0, " mm"), 0.0);
+    let angle = v(9, num(&f.v[9], 0.0, 179.0, "°"), 0.0);
     if e.iter().any(|x| x.is_some()) { return Err(e); }
-    Ok(LParams { power, speed, passes, pass_depth, interval, threshold, width, x, y })
+    Ok(LParams { power, speed, passes, pass_depth, interval, threshold, width, x, y, angle })
 }
 
 /// A bitmap of what an image burns, placed on the canvas. Row 0 is the top of the image.
@@ -102,6 +108,65 @@ pub fn plan_vector(svg: &str, size: Pt, p: &LParams) -> Result<LaserPlan, String
     if cuts.is_empty() { return Err("Keine Linien zum Brennen gefunden".into()); }
     let seconds = passes_time(&tp, p);
     Ok(LaserPlan { tp, cuts, rapids, bitmap: None, seconds, rows: 0 })
+}
+
+/// Parallel hatch lines inside closed shapes. `shapes` holds the rings of each shape; inside a shape the even-odd rule
+/// decides, so holes stay empty, and the shapes are merged so overlapping ones are not burnt twice. The lines run at
+/// `angle` degrees (0 = along X), `interval` mm apart, and alternate direction row by row (boustrophedon).
+pub fn hatch(shapes: &[Vec<Vec<Pt>>], interval: f64, angle: f64) -> Result<Vec<Seg>, String> {
+    let (sa, ca) = (-angle).to_radians().sin_cos(); // rotate the drawing so the lines run along X, rotate the result back
+    let rot = |p: Pt, s: f64, c: f64| (p.0 * c - p.1 * s, p.0 * s + p.1 * c);
+    let rings: Vec<Vec<Vec<Pt>>> = shapes.iter().map(|sh| sh.iter().map(|r| r.iter().map(|&p| rot(p, sa, ca)).collect()).collect()).collect();
+    let (mut y0, mut y1) = (f64::MAX, f64::MIN);
+    for r in rings.iter().flatten().flatten() { y0 = y0.min(r.1); y1 = y1.max(r.1); }
+    if y1 <= y0 { return Err("Keine geschlossenen Formen zum Füllen".into()); }
+    let n = ((y1 - y0) / interval).ceil() as usize;
+    if n > 40_000 { return Err("Linienabstand ist für diese Größe zu fein (zu viele Linien)".into()); }
+    // the row k lies at y0 + (k + 0.5) * interval
+    let mut rows: Vec<Vec<(f64, f64)>> = vec![vec![]; n];
+    for shape in &rings {
+        let mut xs: Vec<Vec<f64>> = vec![vec![]; n];
+        for ring in shape {
+            for i in 0..ring.len() {
+                let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+                if a.1 == b.1 { continue; }
+                let (lo, hi) = if a.1 < b.1 { (a, b) } else { (b, a) };
+                // rows whose y lies in [lo.y, hi.y): half-open, so a corner shared by two edges counts once
+                let k0 = (((lo.1 - y0) / interval) - 0.5).ceil().max(0.0) as usize;
+                let mut k = k0;
+                while k < n { let y = y0 + (k as f64 + 0.5) * interval; if y >= hi.1 { break; } if y >= lo.1 { xs[k].push(lo.0 + (y - lo.1) * (hi.0 - lo.0) / (hi.1 - lo.1)); } k += 1; }
+            }
+        }
+        for (k, row) in xs.iter_mut().enumerate() {
+            row.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            for pair in row.chunks_exact(2) { rows[k].push((pair[0], pair[1])); }
+        }
+    }
+    let (sb, cb) = angle.to_radians().sin_cos();
+    let mut out = vec![];
+    for (k, row) in rows.iter_mut().enumerate() {
+        row.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        let mut merged: Vec<(f64, f64)> = vec![];
+        for &(a, b) in row.iter() { match merged.last_mut() { Some(l) if a <= l.1 => l.1 = l.1.max(b), _ => merged.push((a, b)) } }
+        let y = y0 + (k as f64 + 0.5) * interval;
+        if k % 2 == 1 { merged.reverse(); }
+        for (a, b) in merged {
+            if (b - a).abs() < 0.01 { continue; }
+            let (p, q) = if k % 2 == 1 { ((b, y), (a, y)) } else { ((a, y), (b, y)) };
+            out.push((rot(p, sb, cb), rot(q, sb, cb)));
+        }
+    }
+    if out.is_empty() { Err("Keine geschlossenen Formen zum Füllen".into()) } else { Ok(out) }
+}
+
+/// Fill mode: burn hatch lines inside the closed shapes.
+pub fn plan_fill(shapes: &[Vec<Vec<Pt>>], size: Pt, p: &LParams) -> Result<LaserPlan, String> {
+    let lines = hatch(shapes, p.interval, p.angle)?;
+    // the engine takes an SVG: every hatch line is an open path in millimetres
+    let mut d = String::new();
+    for (a, b) in &lines { d += &format!("M{:.3} {:.3}L{:.3} {:.3}", a.0 + size.0 / 2.0, size.1 / 2.0 - a.1, b.0 + size.0 / 2.0, size.1 / 2.0 - b.1); }
+    let svg = format!("<svg xmlns='http://www.w3.org/2000/svg' width='{}mm' height='{}mm' viewBox='0 0 {} {}'><path d='{d}' fill='none' stroke='black'/></svg>", size.0, size.1, size.0, size.1);
+    plan_vector(&svg, size, p)
 }
 
 /// Image mode: engrave an image `p.width` mm wide, centred at (p.x, p.y).
@@ -151,7 +216,7 @@ pub fn gcode(plan: &LaserPlan, p: &LParams, note: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn form(mode: i32) -> LForm { LForm { mode, img_mode: 0, invert: 0, v: ["60", "800", "1", "0", "0.1", "128", "40", "0", "0"].map(String::from) } }
+    fn form(mode: i32) -> LForm { LForm { mode, img_mode: 0, invert: 0, v: ["60", "800", "1", "0", "0.1", "128", "40", "0", "0", "0"].map(String::from) } }
     fn dark_square() -> image::DynamicImage {
         let mut im = image::RgbImage::from_pixel(20, 10, image::Rgb([255, 255, 255]));
         for y in 2..8 { for x in 4..16 { im.put_pixel(x, y, image::Rgb([0, 0, 0])); } }
@@ -166,18 +231,19 @@ mod tests {
         let e = validate(&f).unwrap_err(); assert!(e[0].is_some() && e[1].is_some() && e[2].is_some() && e[4].is_none());
         // image-only fields are ignored in vector mode and checked in image mode
         let mut f = form(0); f.v[4] = "abc".into(); f.v[6] = "-5".into(); assert!(validate(&f).is_ok());
-        f.mode = 1; let e = validate(&f).unwrap_err(); assert!(e[4].is_some() && e[6].is_some());
+        f.mode = IMAGE; let e = validate(&f).unwrap_err(); assert!(e[4].is_some() && e[6].is_some());
         // the threshold only matters for black and white
-        let mut f = form(1); f.v[5] = "999".into(); assert!(validate(&f).is_err()); f.img_mode = 1; assert!(validate(&f).is_ok());
+        let mut f = form(IMAGE); f.v[5] = "999".into(); assert!(validate(&f).is_err()); f.img_mode = 1; assert!(validate(&f).is_ok());
         // the focus step only with several passes
         let mut f = form(0); f.v[3] = "abc".into(); assert!(validate(&f).is_ok()); f.v[2] = "3".into(); assert!(validate(&f).unwrap_err()[3].is_some());
         // decimal comma, limits
         let mut f = form(0); f.v[0] = "12,5".into(); assert_eq!(validate(&f).unwrap().power, 12.5);
         f.v[0] = "101".into(); assert!(validate(&f).is_err());
-        let mut f = form(1); f.v[6] = "321".into(); assert!(validate(&f).is_err(), "wider than the bed");
+        let mut f = form(IMAGE); f.v[6] = "321".into(); assert!(validate(&f).is_err(), "wider than the bed");
         f.v[6] = "NaN".into(); assert!(validate(&f).is_err());
-        assert_eq!(visible(0, 0, false), [true, true, true, false, false, false, false, false, false]);
-        assert_eq!(visible(1, 1, true), [true, true, true, true, true, false, true, true, true]);
+        assert_eq!(visible(LINE, 0, false), [true, true, true, false, false, false, false, false, false, false]);
+        assert_eq!(visible(IMAGE, 1, true), [true, true, true, true, true, false, true, true, true, false]);
+        assert_eq!(visible(FILL, 0, false), [true, true, true, false, true, false, false, false, false, true]);
     }
     #[test]
     fn a_vector_plan_burns_the_lines_and_the_power_reaches_the_file() {
@@ -203,7 +269,7 @@ mod tests {
     }
     #[test]
     fn an_image_plan_places_the_bitmap_and_burns_the_dark_part() {
-        let mut f = form(1); f.v[6] = "20".into(); f.v[7] = "30".into(); f.v[8] = "-10".into();
+        let mut f = form(IMAGE); f.v[6] = "20".into(); f.v[7] = "30".into(); f.v[8] = "-10".into();
         let p = validate(&f).unwrap();
         let plan = plan_image(&dark_square(), &p, 0, 0).unwrap();
         let b = plan.bitmap.as_ref().unwrap();
@@ -225,9 +291,9 @@ mod tests {
     #[test]
     fn nothing_to_burn_and_too_fine_a_grid_are_reported() {
         let white = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(8, 8, image::Rgb([255, 255, 255])));
-        let p = validate(&form(1)).unwrap();
+        let p = validate(&form(IMAGE)).unwrap();
         assert!(plan_image(&white, &p, 0, 0).unwrap_err().contains("brennt nichts"));
-        let mut f = form(1); f.v[4] = "0.05".into(); f.v[6] = "320".into(); let fine = validate(&f).unwrap();
+        let mut f = form(IMAGE); f.v[4] = "0.05".into(); f.v[6] = "320".into(); let fine = validate(&f).unwrap();
         let tall = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(8, 100, image::Rgb([0, 0, 0])));
         assert!(plan_image(&tall, &fine, 0, 0).unwrap_err().contains("zu fein"));
         assert!(plan_vector("<svg xmlns='http://www.w3.org/2000/svg' width='10mm' height='10mm'/>", (10.0, 10.0), &validate(&form(0)).unwrap()).is_err());
@@ -241,9 +307,61 @@ mod tests {
         let big_svg = "<svg xmlns='http://www.w3.org/2000/svg' width='400mm' height='100mm' viewBox='0 0 400 100'><rect x='10' y='10' width='380' height='80' fill='none' stroke='black'/></svg>";
         let big = plan_vector(big_svg, (400.0, 100.0), &p).unwrap();
         assert!(too_big(&big).unwrap().contains("380 × 80"));
-        let mut f = form(1); f.v[6] = "320".into(); assert!(too_big(&plan_image(&dark_square(), &validate(&f).unwrap(), 0, 0).unwrap()).is_none(), "exactly the bed width is fine");
-        let mut f = form(1); f.v[6] = "100".into(); f.v[8] = "190".into(); let moved = plan_image(&dark_square(), &validate(&f).unwrap(), 0, 0).unwrap();
+        let mut f = form(IMAGE); f.v[6] = "320".into(); assert!(too_big(&plan_image(&dark_square(), &validate(&f).unwrap(), 0, 0).unwrap()).is_none(), "exactly the bed width is fine");
+        let mut f = form(IMAGE); f.v[6] = "100".into(); f.v[8] = "190".into(); let moved = plan_image(&dark_square(), &validate(&f).unwrap(), 0, 0).unwrap();
         assert!(too_big(&moved).is_none(), "a job is judged by its size: the work origin is set on the machine");
+    }
+    fn sq(x: f64, y: f64, w: f64, h: f64) -> Vec<Vec<Pt>> { vec![vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)]] }
+    fn total(l: &[Seg]) -> f64 { l.iter().map(|(a, b)| (b.0 - a.0).hypot(b.1 - a.1)).sum() }
+    #[test]
+    fn hatch_covers_the_area_in_rows_that_alternate_direction() {
+        let h = hatch(&[sq(0.0, 0.0, 20.0, 10.0)], 1.0, 0.0).unwrap();
+        assert_eq!(h.len(), 10, "ten rows"); assert!((total(&h) - 200.0).abs() < 1e-9, "area / interval");
+        assert!(h[0].0 .0 < h[0].1 .0 && h[1].0 .0 > h[1].1 .0 && h[2].0 .0 < h[2].1 .0, "boustrophedon");
+        assert!((h[0].0 .1 - 0.5).abs() < 1e-9, "rows sit in the middle of their strip");
+        // four times as many lines at a quarter of the spacing
+        assert!((total(&hatch(&[sq(0.0, 0.0, 20.0, 10.0)], 0.25, 0.0).unwrap()) - 200.0 / 0.25).abs() < 1e-6);
+    }
+    #[test]
+    fn holes_stay_empty_and_overlaps_are_burnt_once() {
+        let mut plate = sq(0.0, 0.0, 20.0, 20.0); plate.extend(sq(5.0, 5.0, 10.0, 10.0)); // even-odd: a 10 x 10 hole
+        assert!((total(&hatch(&[plate], 1.0, 0.0).unwrap()) - 300.0).abs() < 1e-6);
+        let two = [sq(0.0, 0.0, 10.0, 10.0), sq(5.0, 0.0, 10.0, 10.0)]; // overlap of 5 x 10
+        assert!((total(&hatch(&two, 1.0, 0.0).unwrap()) - 150.0).abs() < 1e-6, "union area 150, not 200");
+        // a gap between two shapes in the same row gives two separate lines
+        let apart = [sq(0.0, 0.0, 4.0, 4.0), sq(10.0, 0.0, 4.0, 4.0)];
+        assert_eq!(hatch(&apart, 1.0, 0.0).unwrap().len(), 8);
+    }
+    #[test]
+    fn the_angle_turns_the_lines_not_the_covered_area() {
+        let s = [sq(-10.0, -10.0, 20.0, 20.0)];
+        for angle in [0.0, 45.0, 90.0, 135.0] {
+            let h = hatch(&s, 0.5, angle).unwrap();
+            let t = total(&h);
+            assert!((t - 800.0).abs() < 8.0, "angle {angle}: {t}");
+            let (a, b) = h[h.len() / 2]; let dir = (b.1 - a.1).atan2(b.0 - a.0).to_degrees().rem_euclid(180.0);
+            assert!((dir - angle).abs() < 1e-6 || (dir - angle).abs() > 179.999, "angle {angle}: lines run at {dir}");
+        }
+        // every line end lies inside the shape (or on its edge)
+        for (a, b) in hatch(&s, 0.5, 45.0).unwrap() { for p in [a, b] { assert!(p.0.abs() <= 10.0 + 1e-6 && p.1.abs() <= 10.0 + 1e-6); } }
+    }
+    #[test]
+    fn nothing_to_fill_and_too_fine_a_grid_are_reported() {
+        assert!(hatch(&[], 1.0, 0.0).is_err());
+        assert!(hatch(&[sq(0.0, 0.0, 10.0, 400.0)], 0.005, 0.0).unwrap_err().contains("zu fein"));
+    }
+    #[test]
+    fn a_fill_plan_goes_through_the_engine_and_into_the_file() {
+        let mut f = form(FILL); f.v[4] = "0.5".into(); f.v[9] = "30".into();
+        let p = validate(&f).unwrap(); assert_eq!(p.angle, 30.0);
+        let plan = plan_fill(&[sq(-20.0, -10.0, 40.0, 20.0)], (100.0, 60.0), &p).unwrap();
+        let len: f64 = plan.cuts.iter().map(|(a, b)| (b.0 - a.0).hypot(b.1 - a.1)).sum();
+        assert!((len - 800.0 / 0.5).abs() < 25.0, "area 800 / interval 0.5 = 1600 mm of lines: {len}");
+        assert!(too_big(&plan).is_none() && plan.seconds > 0.0);
+        let g = gcode(&plan, &p, "t");
+        assert!(g.contains("S153") && g.contains(";power(%): 60"));
+        // a bad angle is an error only in fill mode
+        let mut f = form(LINE); f.v[9] = "200".into(); assert!(validate(&f).is_ok()); f.mode = FILL; assert!(validate(&f).unwrap_err()[9].is_some());
     }
     #[test]
     fn segments_separate_burning_from_travel() {

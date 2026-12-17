@@ -366,17 +366,17 @@ fn compute(doc: &Doc, f: &Form) -> Result<(Scene, f64), String> {
 // ---------------------------------------------------------------------------------------------------------------
 // Laser mode
 
-type LLast = RefCell<[String; 9]>;
+type LLast = RefCell<[String; 10]>;
 
 fn read_lform(app: &App) -> laser::LForm {
     laser::LForm { mode: app.get_l_mode(), img_mode: app.get_l_img_mode(), invert: app.get_l_invert(),
-        v: [app.get_l_power(), app.get_l_speed(), app.get_l_passes(), app.get_l_focus(), app.get_l_interval(), app.get_l_threshold(), app.get_l_width(), app.get_l_x(), app.get_l_y()].map(|s| s.to_string()) }
+        v: [app.get_l_power(), app.get_l_speed(), app.get_l_passes(), app.get_l_focus(), app.get_l_interval(), app.get_l_threshold(), app.get_l_width(), app.get_l_x(), app.get_l_y(), app.get_l_angle()].map(|s| s.to_string()) }
 }
 fn set_lfield(app: &App, i: usize, v: String) {
     match i { 0 => app.set_l_power(v.into()), 1 => app.set_l_speed(v.into()), 2 => app.set_l_passes(v.into()), 3 => app.set_l_focus(v.into()), 4 => app.set_l_interval(v.into()),
-              5 => app.set_l_threshold(v.into()), 6 => app.set_l_width(v.into()), 7 => app.set_l_x(v.into()), _ => app.set_l_y(v.into()) }
+              5 => app.set_l_threshold(v.into()), 6 => app.set_l_width(v.into()), 7 => app.set_l_x(v.into()), 8 => app.set_l_y(v.into()), _ => app.set_l_angle(v.into()) }
 }
-fn first_lerror(e: &laser::Errs) -> Option<String> { (0..9).find_map(|i| e[i].as_ref().map(|m| format!("{}: {m}", laser::NAMES[i]))) }
+fn first_lerror(e: &laser::Errs) -> Option<String> { (0..10).find_map(|i| e[i].as_ref().map(|m| format!("{}: {m}", laser::NAMES[i]))) }
 
 /// The laser form's twin of [`refresh`]: mark bad fields, enable or disable the button, remember last valid values.
 fn refresh_laser(app: &App, last: &LLast) {
@@ -384,9 +384,9 @@ fn refresh_laser(app: &App, last: &LLast) {
     let many = f.v[2].trim().parse::<usize>().map_or(false, |n| n > 1 && n <= 20);
     let vis = laser::visible(f.mode, f.img_mode, many);
     let e = match laser::validate(&f) { Ok(_) => Default::default(), Err(e) => e };
-    { let mut l = last.borrow_mut(); for i in 0..9 { if vis[i] && e[i].is_none() { l[i] = f.v[i].clone(); } } }
+    { let mut l = last.borrow_mut(); for i in 0..10 { if vis[i] && e[i].is_none() { l[i] = f.v[i].clone(); } } }
     app.set_l_many(many);
-    app.set_l_bad(ModelRc::new(VecModel::from((0..9).map(|i| e[i].is_some()).collect::<Vec<_>>())));
+    app.set_l_bad(ModelRc::new(VecModel::from((0..10).map(|i| e[i].is_some()).collect::<Vec<_>>())));
     let first = first_lerror(&e);
     app.set_error(first.clone().unwrap_or_default().into());
     app.set_valid(first.is_none());
@@ -421,13 +421,20 @@ fn load_image(path: &std::path::Path) -> Result<(String, image::DynamicImage), S
 /// Plan the laser job for the form and build what the canvas shows.
 fn compute_laser(doc: &Doc, img: Option<&(String, image::DynamicImage)>, f: &laser::LForm) -> Result<(Scene, laser::LaserPlan, laser::LParams), String> {
     let p = laser::validate(f).map_err(|e| first_lerror(&e).unwrap_or_default())?;
-    let plan = if f.mode == 1 {
-        let (_, im) = img.ok_or("Erst ein Bild öffnen (Datei › Bild öffnen …)")?;
-        laser::plan_image(im, &p, f.img_mode, f.invert)?
-    } else { laser::plan_vector(&doc.svg, doc.size, &p)? };
+    let plan = match f.mode {
+        laser::IMAGE => {
+            let (_, im) = img.ok_or("Erst ein Bild öffnen (Datei › Bild öffnen …)")?;
+            laser::plan_image(im, &p, f.img_mode, f.invert)?
+        }
+        laser::FILL => {
+            let shapes: Vec<Vec<Vec<Pt>>> = doc.shapes.shapes.iter().filter(|sh| sh.closed).map(|sh| sh.rings.clone()).collect();
+            laser::plan_fill(&shapes, doc.size, &p)?
+        }
+        _ => laser::plan_vector(&doc.svg, doc.size, &p)?,
+    };
     let mut s = Scene::empty(doc.size);
     s.laser = true; s.mode = 10; s.tool_d = 0.0; s.cuts = plan.cuts.clone(); s.rapids = plan.rapids.clone();
-    if f.mode == 0 { s.design = doc.design.clone(); }
+    if f.mode != laser::IMAGE { s.design = doc.design.clone(); }
     if let Some(b) = &plan.bitmap { s.bitmap = Some((Rc::new(preview_pixmap(b)), b.rect)); }
     Ok((s, plan, p))
 }
@@ -617,7 +624,7 @@ fn main() {
     // laser: --machine=1 [--image=PATH] [--lmode=0|1] [--gcode=PATH]
     if arg_value("--machine=").as_deref() == Some("1") { app.set_machine(1); }
     let image_arg = arg_value("--image=").map(|p| load_image(std::path::Path::new(&p)).unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(2) }));
-    if let Some((n, _)) = &image_arg { app.set_img_name(n.clone().into()); app.set_l_mode(1); }
+    if let Some((n, _)) = &image_arg { app.set_img_name(n.clone().into()); app.set_l_mode(laser::IMAGE); }
     if let Some(m) = arg_value("--lmode=").and_then(|v| v.parse::<i32>().ok()) { app.set_l_mode(m); }
     if let Some(m) = arg_value("--limgmode=").and_then(|v| v.parse::<i32>().ok()) { app.set_l_img_mode(m); }
     let t = Instant::now();
@@ -762,7 +769,7 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
                 Err(e) => {
                     *plan.borrow_mut() = None; app.set_gcode_ready(false);
                     app.set_estimate("–".into()); app.set_segments("0".into()); app.set_error(e.into());
-                    let d = doc.borrow(); let mut s = Scene::empty(d.size); if !(app.get_machine() == 1 && app.get_l_mode() == 1) { s.design = d.design.clone(); } *scene.borrow_mut() = s;
+                    let d = doc.borrow(); let mut s = Scene::empty(d.size); if !(app.get_machine() == 1 && app.get_l_mode() == laser::IMAGE) { s.design = d.design.clone(); } *scene.borrow_mut() = s;
                 }
             }
             redraw();
@@ -924,7 +931,7 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
           let Some(a) = w.upgrade() else { return };
           let Some(path) = pick_image() else { return };
           match load_image(&path) {
-              Ok(im) => { a.set_img_name(im.0.clone().into()); *img.borrow_mut() = Some(im); a.set_l_mode(1); refresh_laser(&a, &llast); generate(); }
+              Ok(im) => { a.set_img_name(im.0.clone().into()); *img.borrow_mut() = Some(im); a.set_l_mode(laser::IMAGE); refresh_laser(&a, &llast); generate(); }
               Err(e) => a.set_error(e.into()),
           }
       }); }
@@ -1051,6 +1058,10 @@ fn simulate(app: &App, window: &Rc<MinimalSoftwareWindow>, view: &Rc<RefCell<Vie
     check("reset writes the last valid value back", app.get_l_power() == "100" && app.get_valid());
     app.invoke_generate(); ed.borrow_mut().sel = vec![1]; drag_px(at((10.0, 0.0)), 30.0, 0.0);
     check("moving a shape in laser mode recomputes the plan", app.get_gcode_ready());
+    app.set_l_mode(1); app.invoke_fields_changed(); app.invoke_generate(); settle();
+    check("fill mode hatches the shapes", app.get_gcode_ready() && app.get_segments().parse::<usize>().unwrap_or(0) > 50);
+    app.set_l_angle("200".into()); app.invoke_fields_changed(); settle();
+    check("a bad hatch angle is caught in fill mode", !app.get_valid());
     println!("{}", if ok { "alle Prüfungen bestanden" } else { "FEHLER" });
     if !ok { std::process::exit(1); }
 }

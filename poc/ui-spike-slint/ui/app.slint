@@ -160,7 +160,7 @@ export component App inherits Window {
     in property <string> img-name: "";
     in property <string> l-note: "";
     in property <string> seg-unit: "Segmente";
-    in-out property <int> l-mode: 0;               // 0 Linie, 1 Bild
+    in-out property <int> l-mode: 0;               // 0 Linie, 1 Füllen, 2 Bild
     in-out property <int> l-img-mode: 0;           // 0 S/W, 1 Graustufen
     in-out property <int> l-invert: 0;
     in-out property <string> l-power: "60";
@@ -172,6 +172,8 @@ export component App inherits Window {
     in-out property <string> l-width: "40";
     in-out property <string> l-x: "0";
     in-out property <string> l-y: "0";
+    in-out property <string> l-angle: "0";
+    changed l-angle => { root.fields-changed(); }
     changed l-mode => { root.fields-changed(); }
     changed l-img-mode => { root.fields-changed(); }
     changed l-invert => { root.fields-changed(); }
@@ -344,22 +346,24 @@ export component App inherits Window {
                     }
                     if root.panel == 0 && root.machine == 1: VerticalLayout { spacing: 16px;
                         Text { text: "Laser"; font-family: "Geist"; font-size: 20px; font-weight: 600; color: Signal.fg; }
-                        Segmented { items: ["Linie", "Bild"]; current <=> root.l-mode; }
-                        if root.l-mode == 1: Button { text: "Bild öffnen …"; clicked => { root.open-image(); } }
-                        if root.l-mode == 1: Caption12 { text: root.img-name == "" ? "Noch kein Bild gewählt (PNG oder JPEG)" : root.img-name; wrap: word-wrap; }
-                        if root.l-mode == 1: Segmented { items: ["Schwarz/Weiß", "Graustufen"]; current <=> root.l-img-mode; }
-                        if root.l-mode == 1: Segmented { items: ["Dunkel brennt", "Hell brennt"]; current <=> root.l-invert; }
+                        Segmented { items: ["Linie", "Füllen", "Bild"]; current <=> root.l-mode; }
+                        if root.l-mode == 2: Button { text: "Bild öffnen …"; clicked => { root.open-image(); } }
+                        if root.l-mode == 2: Caption12 { text: root.img-name == "" ? "Noch kein Bild gewählt (PNG oder JPEG)" : root.img-name; wrap: word-wrap; }
+                        if root.l-mode == 2: Segmented { items: ["Schwarz/Weiß", "Graustufen"]; current <=> root.l-img-mode; }
+                        if root.l-mode == 2: Segmented { items: ["Dunkel brennt", "Hell brennt"]; current <=> root.l-invert; }
                         HorizontalLayout { spacing: 12px;
                             Field { label: "Leistung"; value <=> root.l-power; unit: "%"; bad: root.l-bad[0]; reset => { root.laser-reset(0); } }
                             Field { label: "Geschwindigkeit"; value <=> root.l-speed; unit: "mm/min"; bad: root.l-bad[1]; reset => { root.laser-reset(1); } } }
                         HorizontalLayout { spacing: 12px;
                             Field { label: "Durchgänge"; value <=> root.l-passes; unit: "×"; bad: root.l-bad[2]; reset => { root.laser-reset(2); } }
                             if root.l-many: Field { label: "Fokus je Durchgang"; value <=> root.l-focus; unit: "mm"; bad: root.l-bad[3]; reset => { root.laser-reset(3); } } }
-                        if root.l-mode == 1: HorizontalLayout { spacing: 12px;
+                        if root.l-mode >= 1: HorizontalLayout { spacing: 12px;
                             Field { label: "Linienabstand"; value <=> root.l-interval; unit: "mm"; bad: root.l-bad[4]; reset => { root.laser-reset(4); } }
-                            if root.l-img-mode == 0: Field { label: "Schwellwert"; value <=> root.l-threshold; bad: root.l-bad[5]; reset => { root.laser-reset(5); } } }
-                        if root.l-mode == 1: Field { label: "Bildbreite"; value <=> root.l-width; unit: "mm"; bad: root.l-bad[6]; hint: "Die Höhe folgt dem Seitenverhältnis des Bilds."; reset => { root.laser-reset(6); } }
-                        if root.l-mode == 1: HorizontalLayout { spacing: 12px;
+                            if root.l-mode == 1: Field { label: "Winkel"; value <=> root.l-angle; unit: "°"; bad: root.l-bad[9]; reset => { root.laser-reset(9); } }
+                            if root.l-mode == 2 && root.l-img-mode == 0: Field { label: "Schwellwert"; value <=> root.l-threshold; bad: root.l-bad[5]; reset => { root.laser-reset(5); } } }
+                        if root.l-mode == 1: Caption12 { text: "Füllt geschlossene Formen mit Linien, Löcher bleiben frei. Nur die Umrisse brennen mit „Linie“."; wrap: word-wrap; }
+                        if root.l-mode == 2: Field { label: "Bildbreite"; value <=> root.l-width; unit: "mm"; bad: root.l-bad[6]; hint: "Die Höhe folgt dem Seitenverhältnis des Bilds."; reset => { root.laser-reset(6); } }
+                        if root.l-mode == 2: HorizontalLayout { spacing: 12px;
                             Field { label: "Mitte X"; value <=> root.l-x; unit: "mm"; bad: root.l-bad[7]; reset => { root.laser-reset(7); } }
                             Field { label: "Mitte Y"; value <=> root.l-y; unit: "mm"; bad: root.l-bad[8]; reset => { root.laser-reset(8); } } }
                         Button { text: "Vorschau berechnen"; primary: true; enabled: root.valid; clicked => { root.generate(); } }
