@@ -249,6 +249,7 @@ export component App inherits Window {
     callback nudge(float, float);
     callback select-all();
     callback duplicate();
+    callback align(int);                           // 0 left, 1 centre, 2 right, 3 top, 4 middle, 5 bottom
     callback edit-undo();
     callback edit-redo();
     in property <string> sel-text: "";
@@ -535,6 +536,15 @@ export component App inherits Window {
                         HorizontalLayout { spacing: 12px;
                             Button { text: "Spiegeln ↔"; enabled: root.sel-count >= 1; clicked => { root.transform(3); } }
                             Button { text: "Spiegeln ↕"; enabled: root.sel-count >= 1; clicked => { root.transform(4); } } }
+                        Text { text: "Ausrichten (an der Auswahl)"; font-family: "Geist"; font-size: 14px; font-weight: 600; color: Signal.fg; }
+                        HorizontalLayout { spacing: 8px;
+                            Button { text: "Links"; enabled: root.sel-count >= 2; clicked => { root.align(0); } }
+                            Button { text: "Mitte"; enabled: root.sel-count >= 2; clicked => { root.align(1); } }
+                            Button { text: "Rechts"; enabled: root.sel-count >= 2; clicked => { root.align(2); } } }
+                        HorizontalLayout { spacing: 8px;
+                            Button { text: "Oben"; enabled: root.sel-count >= 2; clicked => { root.align(3); } }
+                            Button { text: "Mitte"; enabled: root.sel-count >= 2; clicked => { root.align(4); } }
+                            Button { text: "Unten"; enabled: root.sel-count >= 2; clicked => { root.align(5); } } }
                         Text { text: "Laser-Ebene der Auswahl"; font-family: "Geist"; font-size: 14px; font-weight: 600; color: Signal.fg; }
                         Segmented { items: ["Ebene 1", "Ebene 2", "Ebene 3"]; current <=> root.sel-layer; changed(i) => { if root.sel-count >= 1 { root.set-layer(i); } } }
                         Rectangle { height: 1px; background: Signal.border; }

@@ -277,6 +277,21 @@ fn duplicate_selected(doc: &mut Doc, ed: &mut Editor) -> bool {
     doc.sync(); true
 }
 
+/// Move every selected shape so its edge (or centre) lines up with the same edge of the whole selection's box.
+/// kind: 0 left, 1 centre, 2 right, 3 top, 4 middle, 5 bottom (Y points up).
+fn align_selected(doc: &mut Doc, ed: &mut Editor, kind: i32) -> bool {
+    if ed.sel.len() < 2 { return false; }
+    let boxes: Vec<(usize, BBox)> = ed.sel.iter().filter_map(|&i| doc.shapes.shapes.get(i).map(|s| (i, s.bbox()))).collect();
+    let Some(all) = union_bbox(boxes.iter().map(|b| b.1)) else { return false };
+    let moves: Vec<(usize, f64, f64)> = boxes.iter().map(|&(i, b)| match kind {
+        0 => (i, all.0 - b.0, 0.0), 1 => (i, (all.0 + all.2) / 2.0 - (b.0 + b.2) / 2.0, 0.0), 2 => (i, all.2 - b.2, 0.0),
+        3 => (i, 0.0, all.3 - b.3), 4 => (i, 0.0, (all.1 + all.3) / 2.0 - (b.1 + b.3) / 2.0), _ => (i, 0.0, all.1 - b.1) }).collect();
+    if moves.iter().all(|m| m.1.abs() < 1e-9 && m.2.abs() < 1e-9) { return false; }
+    ed.hist.record(doc.shapes.clone());
+    for (i, dx, dy) in moves { doc.shapes.shapes[i] = doc.shapes.shapes[i].translate(dx, dy); }
+    doc.sync(); true
+}
+
 fn undo_redo(doc: &mut Doc, ed: &mut Editor, redo: bool) -> bool {
     let now = doc.shapes.clone();
     let Some(prev) = (if redo { ed.hist.redo(now) } else { ed.hist.undo(now) }) else { return false };
@@ -1100,6 +1115,11 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
           let Some(app) = weak.upgrade() else { return };
           if duplicate_selected(&mut doc.borrow_mut(), &mut ed.borrow_mut()) { show_edit(&app, &ed.borrow(), "Dupliziert"); after(); }
       }); }
+    { let (doc, ed, after, weak) = (doc.clone(), ed.clone(), after_edit.clone(), weak.clone());
+      app.on_align(move |k| {
+          let Some(app) = weak.upgrade() else { return };
+          if align_selected(&mut doc.borrow_mut(), &mut ed.borrow_mut(), k) { show_edit(&app, &ed.borrow(), "Ausgerichtet"); after(); }
+      }); }
     // Esc: abandon a drag in progress and put the shapes back as they were
     { let (doc, drag, guides, after, w) = (doc.clone(), drag.clone(), guides.clone(), after_edit.clone(), weak.clone());
       app.on_edit_cancel(move || {
@@ -1415,6 +1435,12 @@ fn simulate(app: &App, window: &Rc<MinimalSoftwareWindow>, view: &Rc<RefCell<Vie
       click(at((10.0, 0.0)));
       app.invoke_select_all(); settle();
       check("select all picks every shape", ed.borrow().sel.len() == doc.borrow().shapes.shapes.len() && ed.borrow().sel.len() >= 2);
+      app.invoke_align(0); settle();
+      { let d = doc.borrow(); let l: Vec<f64> = d.shapes.shapes.iter().map(|s| s.bbox().0).collect(); check("align left puts every left edge on the same line", l.iter().all(|x| (x - l[0]).abs() < 1e-6)); }
+      app.invoke_edit_undo(); settle(); app.invoke_select_all(); settle();
+      app.invoke_align(4); settle();
+      { let d = doc.borrow(); let m: Vec<f64> = d.shapes.shapes.iter().map(|s| { let b = s.bbox(); (b.1 + b.3) / 2.0 }).collect(); check("align middle puts every centre on one height", m.iter().all(|x| (x - m[0]).abs() < 1e-6)); }
+      app.invoke_edit_undo(); settle();
       app.invoke_edit_undo(); app.invoke_edit_undo(); settle(); click(at((10.0, 0.0))); }
     { let (b0, n0) = (bbox(1), ed.borrow().hist.can_undo());
       let from = at((b0.0 + 5.0, (b0.1 + b0.3) / 2.0));
