@@ -14,7 +14,8 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Mode { Bw, Greyscale }
+pub enum Mode { Bw, Greyscale, /// Dot screen at 45 degrees; the payload is the cell width in grid pixels (our own feature: no reference output exists).
+    Halftone(u32) }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum GreyConv { Luma, Luminance, Luster }
@@ -91,6 +92,21 @@ fn resize(img: &[f64], sw: usize, sh: usize, nx: usize, ny: usize) -> Vec<f64> {
     out
 }
 
+/// Ordered halftone: a 45 degree screen of dots, darker grey gives bigger dots (a pixel burns when the darkness exceeds
+/// the screen's threshold there). `cell` is the dot pitch in pixels.
+fn halftone(grey: &[f64], w: usize, h: usize, cell: f64) -> Vec<bool> {
+    let (c, sn) = (std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::FRAC_1_SQRT_2);
+    let mut out = vec![false; w * h];
+    for y in 0..h { for x in 0..w {
+        let (fx, fy) = (x as f64 + 0.5, y as f64 + 0.5);
+        let (u, v) = ((fx * c + fy * sn) / cell, (-fx * sn + fy * c) / cell);
+        let t = ((std::f64::consts::TAU * u).cos() + (std::f64::consts::TAU * v).cos()) / 4.0 + 0.5; // 1 at a dot centre, 0 between
+        let dark = 1.0 - grey[y * w + x] / 255.0;
+        out[y * w + x] = dark > 1e-9 && dark >= 1.0 - t;
+    } }
+    out
+}
+
 /// Serpentine error diffusion; floats are not rounded, values are clamped to 0..255 after each accumulation,
 /// a pixel is white when `>= 127.5`. Returns true for black (= burn).
 fn dither(grey: &[f64], w: usize, h: usize, m: &[Vec<f64>]) -> Vec<bool> {
@@ -142,6 +158,7 @@ pub fn burn_bitmap(img: &image::DynamicImage, s: &RasterSettings) -> Result<(Vec
             let k = kernel(&s.algorithm).ok_or_else(|| Error::Image(format!("unknown algorithm {}", s.algorithm)))?;
             dither(&g, nx, ny, &k)
         }
+        Mode::Halftone(cell) => halftone(&g, nx, ny, cell.max(2) as f64),
     };
     Ok((burn, nx, ny))
 }
@@ -198,7 +215,7 @@ pub fn raster_toolpath(img: &image::DynamicImage, s: &RasterSettings) -> Result<
     data.push(json!({"C": "; G-code END <<<"}));
     let est = if rows_done == 0 { 0.0 } else { cut / (s.work_speed / 60.0) + jog / (s.jog_speed / 60.0) };
     Ok(json!({
-        "from": "luban-toolpath-poc", "headType": "laser", "mode": match s.mode { Mode::Bw => "bw", Mode::Greyscale => "greyscale" },
+        "from": "luban-toolpath-poc", "headType": "laser", "mode": match s.mode { Mode::Bw => "bw", Mode::Greyscale | Mode::Halftone(_) => "greyscale" },
         "movementMode": "greyscale-line", "estimatedTime": r3(est),
         "boundingBox": {"min": {"x": min.0, "y": min.1, "z": 0, "b": 0}, "max": {"x": max.0, "y": max.1, "z": 0, "b": 0}},
         "data": data

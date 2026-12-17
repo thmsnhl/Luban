@@ -173,6 +173,8 @@ export component App inherits Window {
     in-out property <string> l-x: "0";
     in-out property <string> l-y: "0";
     in-out property <string> l-angle: "0";
+    in-out property <string> l-cell: "1";
+    changed l-cell => { root.fields-changed(); }
     changed l-angle => { root.fields-changed(); }
     changed l-mode => { root.fields-changed(); }
     changed l-img-mode => { root.fields-changed(); }
@@ -349,7 +351,7 @@ export component App inherits Window {
                         Segmented { items: ["Linie", "Füllen", "Bild"]; current <=> root.l-mode; }
                         if root.l-mode == 2: Button { text: "Bild öffnen …"; clicked => { root.open-image(); } }
                         if root.l-mode == 2: Caption12 { text: root.img-name == "" ? "Noch kein Bild gewählt (PNG oder JPEG)" : root.img-name; wrap: word-wrap; }
-                        if root.l-mode == 2: Segmented { items: ["Schwarz/Weiß", "Graustufen"]; current <=> root.l-img-mode; }
+                        if root.l-mode == 2: Segmented { items: ["Schwarz/Weiß", "Graustufen", "Raster"]; current <=> root.l-img-mode; }
                         if root.l-mode == 2: Segmented { items: ["Dunkel brennt", "Hell brennt"]; current <=> root.l-invert; }
                         HorizontalLayout { spacing: 12px;
                             Field { label: "Leistung"; value <=> root.l-power; unit: "%"; bad: root.l-bad[0]; reset => { root.laser-reset(0); } }
@@ -360,6 +362,7 @@ export component App inherits Window {
                         if root.l-mode >= 1: HorizontalLayout { spacing: 12px;
                             Field { label: "Linienabstand"; value <=> root.l-interval; unit: "mm"; bad: root.l-bad[4]; reset => { root.laser-reset(4); } }
                             if root.l-mode == 1: Field { label: "Winkel"; value <=> root.l-angle; unit: "°"; bad: root.l-bad[9]; reset => { root.laser-reset(9); } }
+                            if root.l-mode == 2 && root.l-img-mode == 2: Field { label: "Rasterweite"; value <=> root.l-cell; unit: "mm"; bad: root.l-bad[10]; reset => { root.laser-reset(10); } }
                             if root.l-mode == 2 && root.l-img-mode == 0: Field { label: "Schwellwert"; value <=> root.l-threshold; bad: root.l-bad[5]; reset => { root.laser-reset(5); } } }
                         if root.l-mode == 1: Caption12 { text: "Füllt geschlossene Formen mit Linien, Löcher bleiben frei. Nur die Umrisse brennen mit „Linie“."; wrap: word-wrap; }
                         if root.l-mode == 2: Field { label: "Bildbreite"; value <=> root.l-width; unit: "mm"; bad: root.l-bad[6]; hint: "Die Höhe folgt dem Seitenverhältnis des Bilds."; reset => { root.laser-reset(6); } }

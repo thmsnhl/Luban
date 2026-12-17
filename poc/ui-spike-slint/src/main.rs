@@ -366,17 +366,17 @@ fn compute(doc: &Doc, f: &Form) -> Result<(Scene, f64), String> {
 // ---------------------------------------------------------------------------------------------------------------
 // Laser mode
 
-type LLast = RefCell<[String; 10]>;
+type LLast = RefCell<[String; 11]>;
 
 fn read_lform(app: &App) -> laser::LForm {
     laser::LForm { mode: app.get_l_mode(), img_mode: app.get_l_img_mode(), invert: app.get_l_invert(),
-        v: [app.get_l_power(), app.get_l_speed(), app.get_l_passes(), app.get_l_focus(), app.get_l_interval(), app.get_l_threshold(), app.get_l_width(), app.get_l_x(), app.get_l_y(), app.get_l_angle()].map(|s| s.to_string()) }
+        v: [app.get_l_power(), app.get_l_speed(), app.get_l_passes(), app.get_l_focus(), app.get_l_interval(), app.get_l_threshold(), app.get_l_width(), app.get_l_x(), app.get_l_y(), app.get_l_angle(), app.get_l_cell()].map(|s| s.to_string()) }
 }
 fn set_lfield(app: &App, i: usize, v: String) {
     match i { 0 => app.set_l_power(v.into()), 1 => app.set_l_speed(v.into()), 2 => app.set_l_passes(v.into()), 3 => app.set_l_focus(v.into()), 4 => app.set_l_interval(v.into()),
-              5 => app.set_l_threshold(v.into()), 6 => app.set_l_width(v.into()), 7 => app.set_l_x(v.into()), 8 => app.set_l_y(v.into()), _ => app.set_l_angle(v.into()) }
+              5 => app.set_l_threshold(v.into()), 6 => app.set_l_width(v.into()), 7 => app.set_l_x(v.into()), 8 => app.set_l_y(v.into()), 9 => app.set_l_angle(v.into()), _ => app.set_l_cell(v.into()) }
 }
-fn first_lerror(e: &laser::Errs) -> Option<String> { (0..10).find_map(|i| e[i].as_ref().map(|m| format!("{}: {m}", laser::NAMES[i]))) }
+fn first_lerror(e: &laser::Errs) -> Option<String> { (0..11).find_map(|i| e[i].as_ref().map(|m| format!("{}: {m}", laser::NAMES[i]))) }
 
 /// The laser form's twin of [`refresh`]: mark bad fields, enable or disable the button, remember last valid values.
 fn refresh_laser(app: &App, last: &LLast) {
@@ -384,9 +384,9 @@ fn refresh_laser(app: &App, last: &LLast) {
     let many = f.v[2].trim().parse::<usize>().map_or(false, |n| n > 1 && n <= 20);
     let vis = laser::visible(f.mode, f.img_mode, many);
     let e = match laser::validate(&f) { Ok(_) => Default::default(), Err(e) => e };
-    { let mut l = last.borrow_mut(); for i in 0..10 { if vis[i] && e[i].is_none() { l[i] = f.v[i].clone(); } } }
+    { let mut l = last.borrow_mut(); for i in 0..11 { if vis[i] && e[i].is_none() { l[i] = f.v[i].clone(); } } }
     app.set_l_many(many);
-    app.set_l_bad(ModelRc::new(VecModel::from((0..10).map(|i| e[i].is_some()).collect::<Vec<_>>())));
+    app.set_l_bad(ModelRc::new(VecModel::from((0..11).map(|i| e[i].is_some()).collect::<Vec<_>>())));
     let first = first_lerror(&e);
     app.set_error(first.clone().unwrap_or_default().into());
     app.set_valid(first.is_none());

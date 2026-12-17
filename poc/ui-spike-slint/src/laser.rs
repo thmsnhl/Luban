@@ -9,8 +9,8 @@ pub type Pt = (f64, f64);
 pub type Seg = (Pt, Pt);
 
 /// Field order: power, speed, passes, focus step per pass, line interval, threshold, image width, centre X, centre Y, hatch angle.
-pub const NAMES: [&str; 10] = ["Leistung", "Geschwindigkeit", "Durchgänge", "Fokus je Durchgang", "Linienabstand", "Schwellwert", "Bildbreite", "Mitte X", "Mitte Y", "Winkel"];
-pub type Errs = [Option<String>; 10];
+pub const NAMES: [&str; 11] = ["Leistung", "Geschwindigkeit", "Durchgänge", "Fokus je Durchgang", "Linienabstand", "Schwellwert", "Bildbreite", "Mitte X", "Mitte Y", "Winkel", "Rasterweite"];
+pub type Errs = [Option<String>; 11];
 
 /// The three laser modes: burn along lines, fill closed shapes with parallel lines, engrave an image.
 pub const LINE: i32 = 0;
@@ -25,17 +25,17 @@ pub const MAX_CELLS: f64 = 25_000_000.0;
 pub struct LForm {
     /// [`LINE`], [`FILL`] or [`IMAGE`]
     pub mode: i32,
-    /// 0 = black and white, 1 = greyscale (dithered)
+    /// 0 = black and white, 1 = greyscale (dithered), 2 = halftone (dot screen)
     pub img_mode: i32,
     /// 0 = dark burns, 1 = light burns
     pub invert: i32,
-    pub v: [String; 10],
+    pub v: [String; 11],
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LParams {
     pub power: f64, pub speed: f64, pub passes: usize, pub pass_depth: f64,
-    pub interval: f64, pub threshold: f64, pub width: f64, pub x: f64, pub y: f64, pub angle: f64,
+    pub interval: f64, pub threshold: f64, pub width: f64, pub x: f64, pub y: f64, pub angle: f64, pub cell: f64,
 }
 
 fn num(s: &str, min: f64, max: f64, unit: &str) -> Result<f64, String> {
@@ -51,8 +51,8 @@ fn whole(s: &str, min: usize, max: usize) -> Result<usize, String> {
 
 /// Which fields apply: the line interval for fill and image, the hatch angle only for fill, width and position only for
 /// an image, the threshold only for black and white, the focus step only with more than one pass.
-pub fn visible(mode: i32, img_mode: i32, many_passes: bool) -> [bool; 10] {
-    [true, true, true, many_passes, mode != LINE, mode == IMAGE && img_mode == 0, mode == IMAGE, mode == IMAGE, mode == IMAGE, mode == FILL]
+pub fn visible(mode: i32, img_mode: i32, many_passes: bool) -> [bool; 11] {
+    [true, true, true, many_passes, mode != LINE, mode == IMAGE && img_mode == 0, mode == IMAGE, mode == IMAGE, mode == IMAGE, mode == FILL, mode == IMAGE && img_mode == 2]
 }
 
 pub fn validate(f: &LForm) -> Result<LParams, Errs> {
@@ -69,8 +69,10 @@ pub fn validate(f: &LForm) -> Result<LParams, Errs> {
     let x = v(7, num(&f.v[7], -400.0, 400.0, " mm"), 0.0);
     let y = v(8, num(&f.v[8], -400.0, 400.0, " mm"), 0.0);
     let angle = v(9, num(&f.v[9], 0.0, 179.0, "°"), 0.0);
+    let cell = v(10, num(&f.v[10], 0.2, 10.0, " mm"), 1.0);
+    if vis[10] && e[10].is_none() && e[4].is_none() && cell < 2.0 * interval { e[10] = Some("mindestens doppelt so groß wie der Linienabstand".into()); }
     if e.iter().any(|x| x.is_some()) { return Err(e); }
-    Ok(LParams { power, speed, passes, pass_depth, interval, threshold, width, x, y, angle })
+    Ok(LParams { power, speed, passes, pass_depth, interval, threshold, width, x, y, angle, cell })
 }
 
 /// A bitmap of what an image burns, placed on the canvas. Row 0 is the top of the image.
@@ -174,7 +176,7 @@ pub fn plan_image(img: &image::DynamicImage, p: &LParams, img_mode: i32, invert:
     let (iw, ih) = (img.width() as f64, img.height() as f64);
     let height = p.width * ih / iw;
     if p.width / p.interval * (height / p.interval) > MAX_CELLS { return Err("Linienabstand ist für diese Größe zu fein (zu viele Punkte)".into()); }
-    let s = RasterSettings { width_mm: p.width, height_mm: height, fill_interval: p.interval, mode: if img_mode == 1 { Mode::Greyscale } else { Mode::Bw },
+    let s = RasterSettings { width_mm: p.width, height_mm: height, fill_interval: p.interval, mode: match img_mode { 1 => Mode::Greyscale, 2 => Mode::Halftone((p.cell / p.interval).round().max(2.0) as u32), _ => Mode::Bw },
         grey: GreyConv::Luma, invert: invert == 1, bw_threshold: p.threshold, work_speed: p.speed, jog_speed: 3000.0, power_percent: p.power, ..Default::default() };
     let mut tp = raster_toolpath(img, &s).map_err(|e| format!("{e:?}"))?;
     tp["positionX"] = json!(p.x); tp["positionY"] = json!(p.y); tp["rotationB"] = json!(0.0);
@@ -216,7 +218,7 @@ pub fn gcode(plan: &LaserPlan, p: &LParams, note: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn form(mode: i32) -> LForm { LForm { mode, img_mode: 0, invert: 0, v: ["60", "800", "1", "0", "0.1", "128", "40", "0", "0", "0"].map(String::from) } }
+    fn form(mode: i32) -> LForm { LForm { mode, img_mode: 0, invert: 0, v: ["60", "800", "1", "0", "0.1", "128", "40", "0", "0", "0", "1"].map(String::from) } }
     fn dark_square() -> image::DynamicImage {
         let mut im = image::RgbImage::from_pixel(20, 10, image::Rgb([255, 255, 255]));
         for y in 2..8 { for x in 4..16 { im.put_pixel(x, y, image::Rgb([0, 0, 0])); } }
@@ -241,9 +243,9 @@ mod tests {
         f.v[0] = "101".into(); assert!(validate(&f).is_err());
         let mut f = form(IMAGE); f.v[6] = "321".into(); assert!(validate(&f).is_err(), "wider than the bed");
         f.v[6] = "NaN".into(); assert!(validate(&f).is_err());
-        assert_eq!(visible(LINE, 0, false), [true, true, true, false, false, false, false, false, false, false]);
-        assert_eq!(visible(IMAGE, 1, true), [true, true, true, true, true, false, true, true, true, false]);
-        assert_eq!(visible(FILL, 0, false), [true, true, true, false, true, false, false, false, false, true]);
+        assert_eq!(visible(LINE, 0, false), [true, true, true, false, false, false, false, false, false, false, false]);
+        assert_eq!(visible(IMAGE, 1, true), [true, true, true, true, true, false, true, true, true, false, false]);
+        assert_eq!(visible(FILL, 0, false), [true, true, true, false, true, false, false, false, false, true, false]);
     }
     #[test]
     fn a_vector_plan_burns_the_lines_and_the_power_reaches_the_file() {
@@ -287,6 +289,18 @@ mod tests {
         let inv = plan_image(&dark_square(), &p, 0, 1).unwrap().bitmap.unwrap();
         let total = inv.burn.iter().filter(|&&x| x).count() + b.burn.iter().filter(|&&x| x).count();
         assert!((total as f64 / b.burn.len() as f64 - 1.0).abs() < 0.01, "light and dark burns are complements: {total}");
+    }
+    #[test]
+    fn halftone_burns_dots_and_checks_the_cell_width() {
+        let grey = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(40, 40, image::Rgb([128, 128, 128])));
+        let mut f = form(IMAGE); f.img_mode = 2; f.v[6] = "20".into(); f.v[10] = "1".into();
+        let p = validate(&f).unwrap();
+        let b = plan_image(&grey, &p, 2, 0).unwrap().bitmap.unwrap();
+        let share = b.burn.iter().filter(|&&x| x).count() as f64 / b.burn.len() as f64;
+        assert!((share - 0.5).abs() < 0.12, "mid grey: {share}");
+        f.v[10] = "0.15".into(); assert!(validate(&f).is_err(), "cell below the allowed range");
+        f.v[10] = "0.15".into(); f.v[4] = "0.1".into(); f.img_mode = 2; assert!(validate(&f).is_err());
+        f.v[10] = "0.3".into(); f.v[4] = "0.2".into(); assert!(validate(&f).is_err(), "cell must be at least twice the interval");
     }
     #[test]
     fn nothing_to_burn_and_too_fine_a_grid_are_reported() {
