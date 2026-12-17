@@ -71,7 +71,7 @@ pub fn status(host: &str, token: &str) -> Result<Value, String> {
 /// Put a G-code file on the machine. Does not start it.
 pub fn upload(host: &str, token: &str, file_name: &str, data: &[u8]) -> Result<(), String> {
     if file_name.is_empty() || file_name.contains(['"', '\r', '\n', '/', '\\']) { return Err("Ungültiger Dateiname".into()); }
-    let boundary = "----werkbank7d1c0a9e4b2f";
+    let boundary = "----rustmaker7d1c0a9e4b2f";
     let mut body: Vec<u8> = vec![];
     body.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"token\"\r\n\r\n{token}\r\n").as_bytes());
     body.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{file_name}\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes());

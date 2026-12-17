@@ -359,7 +359,7 @@ export component App inherits Window {
             Rectangle { y: parent.height - 1px; height: 1px; background: Signal.border; }
             HorizontalLayout {
                 padding-left: 16px; padding-right: 16px; spacing: 12px;
-                Text { text: "Werkbank"; font-family: "Geist"; font-size: 14px; font-weight: 600; color: Signal.fg; vertical-alignment: center; }
+                Text { text: "Rustmaker"; font-family: "Geist"; font-size: 14px; font-weight: 600; color: Signal.fg; vertical-alignment: center; }
                 Caption12 { text: root.file-name; vertical-alignment: center; overflow: elide; max-width: 300px; }
                 Rectangle { horizontal-stretch: 1; }
                 VerticalLayout { alignment: center; Segmented { items: ["CNC", "Laser"]; current <=> root.machine; width: 150px; min-height: 28px; } }

@@ -28,7 +28,7 @@ pub fn upload_name(doc_name: &str, ext: &str) -> String {
     let stem = std::path::Path::new(doc_name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let clean: String = stem.chars().map(|c| match c { 'ä' => 'a', 'ö' => 'o', 'ü' => 'u', 'Ä' => 'A', 'Ö' => 'O', 'Ü' => 'U', c if c.is_ascii_alphanumeric() || c == '-' || c == '_' => c, _ => '_' }).collect();
     let clean = clean.trim_matches('_');
-    format!("{}.{ext}", if clean.is_empty() { "werkbank" } else { &clean[..clean.len().min(40)] })
+    format!("{}.{ext}", if clean.is_empty() { "rustmaker" } else { &clean[..clean.len().min(40)] })
 }
 
 /// Short status line from the machine's status JSON; unknown fields are simply left out.
@@ -43,7 +43,7 @@ pub fn status_line(s: &Value) -> String {
 
 /// Where the address and the token are kept between runs: the user's home folder, readable by the user only.
 pub fn config_path() -> Option<std::path::PathBuf> {
-    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(|h| std::path::PathBuf::from(h).join(".werkbank-machine.json"))
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(|h| std::path::PathBuf::from(h).join(".rustmaker-machine.json"))
 }
 pub fn load(path: &std::path::Path) -> (String, Option<String>) {
     let v: Value = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
@@ -75,7 +75,7 @@ mod tests {
     fn upload_names_are_plain() {
         assert_eq!(upload_name("Drachen Müller (1).svg", "nc"), "Drachen_Muller__1.nc");
         assert_eq!(upload_name("../../x.svg", "cnc"), "x.cnc");
-        assert_eq!(upload_name("日本語.svg", "nc"), "werkbank.nc");
+        assert_eq!(upload_name("日本語.svg", "nc"), "rustmaker.nc");
         assert_eq!(upload_name("a".repeat(100).as_str(), "nc").len(), 43);
         assert!(!upload_name("a b\"c.svg", "nc").contains(['"', ' ', '/']));
     }
@@ -86,7 +86,7 @@ mod tests {
     }
     #[test]
     fn the_address_and_token_are_remembered_privately() {
-        let dir = std::env::temp_dir().join(format!("werkbank-link-test-{}", std::process::id())); std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::env::temp_dir().join(format!("rustmaker-link-test-{}", std::process::id())); std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("m.json");
         assert_eq!(load(&p), ("".to_string(), None));
         save(&p, "192.168.1.20", Some("tok")).unwrap();
