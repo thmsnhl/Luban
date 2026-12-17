@@ -57,6 +57,13 @@ fn load_doc(svg: &str, name: &str) -> Result<Doc, String> {
     Ok(Doc { svg: svg.to_string(), size, name: name.to_string(), design: Rc::new(design), shapes })
 }
 
+/// Write the edited design as an SVG in millimetres (curves are saved as the fine polylines the editor works with).
+fn save_svg_file(doc: &Doc, path: &std::path::Path) -> Result<(), String> {
+    if doc.shapes.shapes.is_empty() { return Err("Nichts zu speichern: das Dokument ist leer".into()); }
+    let path = if path.extension().is_none() { path.with_extension("svg") } else { path.to_path_buf() };
+    std::fs::write(&path, doc.shapes.to_svg()).map_err(|e| format!("Speichern fehlgeschlagen: {e}"))
+}
+
 fn read_svg_file(path: &std::path::Path) -> Result<Doc, String> {
     let meta = std::fs::metadata(path).map_err(|e| format!("Datei nicht lesbar: {e}"))?;
     if meta.len() > MAX_SVG_BYTES { return Err("Datei ist größer als 10 MB".into()); }
@@ -464,6 +471,7 @@ fn main() {
     if let Some(v) = arg_value("--select=") { ed.sel = v.split(',').filter_map(|x| x.parse().ok()).collect(); }
     let mut msg = String::new();
     if let Some(o) = arg_value("--op=").and_then(|v| v.parse::<usize>().ok()) { msg = run_op(&mut doc, &mut ed, o).unwrap_or_else(|e| e); }
+    if let Some(p) = arg_value("--save=") { println!("{}", save_svg_file(&doc, std::path::Path::new(&p)).map_or_else(|e| e, |_| format!("gespeichert: {p}"))); }
     show_edit(&app, &ed, &msg);
     let sel0 = selection_rings(&doc, &ed.sel);
     let t = Instant::now();
@@ -500,6 +508,12 @@ fn main() {
     let t = Instant::now(); let _ = draw(&bigs, &[], cw, ch, 1.0, (0.0, 0.0), 1.0, false); let big_ms = t.elapsed().as_secs_f64() * 1000.0;
     println!("toolpath {toolpath_ms:.1} ms, {} segments; draw {draw_ms:.1} ms; ui render {ui_ms:.1} ms; 3k segments with tool footprint {mid_ms:.1} ms; 200k segments {big_ms:.1} ms", scene.cuts.len() + scene.tabs.len());
 }
+
+/// The native save dialog (macOS and Windows; the dialog asks before overwriting).
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn save_dialog(name: &str) -> Option<std::path::PathBuf> { rfd::FileDialog::new().add_filter("SVG", &["svg"]).set_file_name(name).save_file() }
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn save_dialog(_name: &str) -> Option<std::path::PathBuf> { eprintln!("Kein Speichern-Dialog auf diesem System: --save=PFAD benutzen"); None }
 
 /// The native open dialog (macOS and Windows; other systems use `--svg=PATH`).
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -539,6 +553,14 @@ fn interactive(app: App, doc: Doc, scene: Scene) {
               let (cx, cy) = (v.size.0 as f64 / 2.0, v.size.1 as f64 / 2.0); let (x, y) = (x as f64 * v.scale, y as f64 * v.scale);
               v.pan.0 = (x - cx) - ((x - cx) - v.pan.0) * k; v.pan.1 = (y - cy) - ((y - cy) - v.pan.1) * k; v.zoom = nz; } } redraw(); }); }
     { let redraw = redraw.clone(); app.on_view_changed(move || redraw()); }
+    { let (doc, weak) = (doc.clone(), weak.clone());
+      app.on_menu_save(move || {
+          let Some(app) = weak.upgrade() else { return };
+          let stem = std::path::Path::new(&doc.borrow().name).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "formen".into());
+          let Some(path) = save_dialog(&format!("{stem}-bearbeitet.svg")) else { return };
+          let msg = match save_svg_file(&doc.borrow(), &path) { Ok(()) => format!("Gespeichert: {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), Err(e) => e };
+          app.set_sel_text(msg.into());
+      }); }
     { let w = weak.clone(); app.on_menu_quit(move || { if let Some(a) = w.upgrade() { let _ = a.hide(); } }); }
 
     let last: Rc<Last> = Rc::new(RefCell::new(Default::default()));
@@ -868,5 +890,23 @@ mod tests {
         assert_eq!(num("12,5", "x", 0.0, 20.0, " mm").unwrap(), 12.5);
         assert!(num("abc", "Breite", 0.0, 20.0, " mm").unwrap_err().starts_with("Breite"));
         assert!(num("21", "Breite", 0.0, 20.0, " mm").is_err() && num("NaN", "x", 0.0, 20.0, "").is_err());
+    }
+
+    #[test]
+    fn a_saved_design_loads_back_the_same() {
+        let mut d = two_squares(); let mut ed = Editor::new();
+        add_shape(&mut d, &mut ed, 1, 12.0, 12.0, 0.0, 0.0);
+        ed.sel = vec![0, 2]; run_op(&mut d, &mut ed, 1).unwrap(); // a plate with a round hole
+        let dir = std::env::temp_dir().join(format!("werkbank-test-{}", std::process::id())); std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("out"); // no extension: .svg is added
+        save_svg_file(&d, &path).unwrap();
+        let back = read_svg_file(&dir.join("out.svg")).unwrap();
+        let areas = |d: &Doc| { let mut a: Vec<i64> = d.shapes.shapes.iter().map(|s| (s.area() * 10.0).round() as i64).collect(); a.sort(); a };
+        assert_eq!(areas(&back), areas(&d));
+        assert_eq!(back.shapes.shapes.iter().map(|s| s.rings.len()).sum::<usize>(), d.shapes.shapes.iter().map(|s| s.rings.len()).sum::<usize>(), "the hole stays a hole");
+        assert!((back.size.0 - 120.0).abs() < 0.01);
+        let empty = Doc { shapes: Design::new((10.0, 10.0)), ..two_squares() };
+        assert!(save_svg_file(&empty, &dir.join("e.svg")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

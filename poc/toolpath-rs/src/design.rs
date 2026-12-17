@@ -31,13 +31,29 @@ pub fn ring_area(r: &[Pt]) -> f64 {
     (0..r.len()).map(|i| { let (a, b) = (r[i], r[(i + 1) % r.len()]); a.0 * b.1 - b.0 * a.1 }).sum::<f64>() / 2.0
 }
 
-/// How many other rings enclose each ring. A ring counts as inside when most of its corners are: a single corner can
-/// lie exactly on a neighbour's edge (the two halves of an xor touch like that), so one corner proves nothing.
+/// How many other rings enclose each ring.
 fn nesting_depths(rings: &[Vec<Pt>]) -> Vec<usize> {
     (0..rings.len()).map(|i| (0..rings.len()).filter(|&j| j != i && ring_in_ring(&rings[i], &rings[j])).count()).collect()
 }
+fn edge_distance(ring: &[Pt], p: Pt) -> f64 {
+    (0..ring.len()).map(|i| {
+        let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let l2 = dx * dx + dy * dy;
+        let t = if l2 == 0.0 { 0.0 } else { (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / l2).clamp(0.0, 1.0) };
+        (p.0 - (a.0 + t * dx)).hypot(p.1 - (a.1 + t * dy))
+    }).fold(f64::MAX, f64::min)
+}
+/// A ring lies inside another when none of its corners is clearly outside it and at least one is clearly inside.
+/// Corners on the edge (within 1 µm) count as neither: the two halves of an xor touch like that, and a partly
+/// overlapping neighbour has corners clearly outside, so it is not "inside" however many corners are.
 fn ring_in_ring(inner: &[Pt], outer: &[Pt]) -> bool {
-    inner.iter().filter(|&&p| contains(outer, p)).count() * 2 > inner.len()
+    let (mut inside, mut outside) = (0, 0);
+    for &p in inner {
+        if edge_distance(outer, p) < 1e-3 { continue; }
+        if contains(outer, p) { inside += 1 } else { outside += 1 }
+    }
+    outside == 0 && inside > 0
 }
 fn contains(ring: &[Pt], p: Pt) -> bool {
     let mut c = false;

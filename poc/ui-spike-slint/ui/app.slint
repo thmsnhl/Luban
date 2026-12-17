@@ -196,10 +196,12 @@ export component App inherits Window {
     background: Signal.bg-subtle;
     default-font-family: "Geist";
     callback menu-open();
+    callback menu-save();
     callback menu-quit();
     MenuBar {
         Menu { title: "Datei";
             MenuItem { title: "Öffnen …"; activated => { root.menu-open(); } }
+            MenuItem { title: "Speichern unter …"; activated => { root.menu-save(); } }
             MenuItem { title: "Beenden"; activated => { root.menu-quit(); } }
         }
         Menu { title: "Ansicht"; MenuItem { title: "Einpassen"; activated => { root.canvas-scroll(0, 0, 0); } } }

@@ -225,3 +225,15 @@ fn history_undoes_and_redoes_exactly() {
     h.record(d.clone()); d.shapes.push(Shape::rect(5.0, 5.0, 2.0, 2.0));
     assert!(!h.can_redo());
 }
+
+#[test]
+fn partly_overlapping_shapes_stay_separate_after_a_save_and_load() {
+    let mut d = Design::new((120.0, 80.0));
+    d.shapes = vec![Shape::rect(-20.0, 0.0, 40.0, 40.0), Shape::rect(5.0, 0.0, 30.0, 20.0), Shape::ellipse(-20.0, 0.0, 5.0, 5.0)];
+    let back = Design::from_svg(&d.to_svg()).unwrap();
+    // the two rectangles overlap and stay two shapes; the circle lies fully inside the first one and becomes its hole
+    assert_eq!(back.shapes.len(), 2);
+    let mut areas: Vec<i64> = back.shapes.iter().map(|s| s.area().round() as i64).collect();
+    areas.sort();
+    assert_eq!(areas, vec![600, (1600.0 - std::f64::consts::PI * 25.0).round() as i64]);
+}
