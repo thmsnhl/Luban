@@ -157,6 +157,7 @@ export component App inherits Window {
     in property <[bool]> l-bad;
     in property <bool> l-many: false;
     in property <bool> gcode-ready: false;
+    in property <string> cnc-hint: "";
     in property <string> img-name: "";
     in property <string> l-note: "";
     in property <string> seg-unit: "Segmente";
@@ -386,6 +387,11 @@ export component App inherits Window {
                     Text { visible: root.error != ""; height: root.error != "" ? self.preferred-height : 0px; text: root.error; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.alarm; }
                     Rectangle { height: 1px; background: Signal.border; }
                     HorizontalLayout { Caption12 { text: "Geschätzte Zeit"; } Rectangle { horizontal-stretch: 1; } Mono14 { text: root.estimate; } }
+                    Button { text: "G-Code speichern …"; enabled: root.gcode-ready; clicked => { root.save-gcode(); } }
+                    Text { visible: root.l-note != ""; height: root.l-note != "" ? self.preferred-height : 0px; text: root.l-note; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: root.gcode-ready ? Signal.fg-muted : Signal.alarm; }
+                    Text { text: root.cnc-hint; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.fg-muted; }
+                    Rectangle { background: Signal.warning-subtle; border-radius: Signal.radius-sm; height: cwarn.preferred-height + 24px;
+                        cwarn := Text { x: 12px; y: 12px; width: parent.width - 24px; text: "Nicht an der Maschine geprüft. Erster Lauf: Reststück, beaufsichtigt, Schutzbrille, Spindelschutz. Z-Null auf die Materialoberseite, X/Y-Null in die Mitte des Dokuments. Spindel läuft mit 100 %."; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.warning-fg; } }
                     }
                     if root.panel == 0 && root.machine == 1: VerticalLayout { spacing: 16px;
                         Text { text: "Laser"; font-family: "Geist"; font-size: 20px; font-weight: 600; color: Signal.fg; }
@@ -441,8 +447,8 @@ export component App inherits Window {
                         if root.mk-state == 2: HorizontalLayout { spacing: 12px;
                             Button { text: "Status"; enabled: !root.mk-busy; clicked => { root.mk-refresh(); } }
                             Button { text: "Trennen"; clicked => { root.mk-disconnect(); } } }
-                        if root.mk-state == 2: Button { text: "Auf Maschine übertragen"; primary: true; enabled: !root.mk-busy && root.gcode-ready && root.machine == 1; clicked => { root.mk-upload(); } }
-                        if root.mk-state == 2 && !(root.gcode-ready && root.machine == 1): Caption12 { text: "Übertragen geht mit einer berechneten Laser-Vorschau (Reiter Werkzeugweg, Laser, Vorschau berechnen). CNC-G-Code gibt es noch nicht."; wrap: word-wrap; }
+                        if root.mk-state == 2: Button { text: "Auf Maschine übertragen"; primary: true; enabled: !root.mk-busy && root.gcode-ready; clicked => { root.mk-upload(); } }
+                        if root.mk-state == 2 && !root.gcode-ready: Caption12 { text: "Übertragen geht mit einem berechneten Werkzeugweg (Reiter Werkzeugweg, berechnen). Die Maschine muss den passenden Kopf haben: CNC-Fräse oder 10-W-Laser."; wrap: word-wrap; }
                         if root.mk-text != "": Text { text: root.mk-text; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.fg-muted; }
                         Caption12 { text: "Es gibt hier absichtlich kein Starten, Pausieren oder Stoppen: die Datei wird nur abgelegt und am Touchscreen gestartet."; wrap: word-wrap; }
                     }

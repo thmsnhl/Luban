@@ -12,6 +12,7 @@ use std::time::Instant;
 
 mod backdrop;
 mod drag;
+mod cncjob;
 mod laser;
 mod link;
 use drag::{angle_deg, apply as apply_tf, centre, cursor_for, handle_px, hit_handle, rotate_for, scale_for, snap_move, union_bbox, BBox, Handle, Tf, Xf, HANDLES};
@@ -372,7 +373,10 @@ fn toolpath_segments(tp: &Value) -> (Vec<Seg>, Vec<Seg>, Vec<Seg>) {
 }
 
 /// Run our CNC toolpath for the form values. Returns the scene and the time estimate in s.
-fn compute(doc: &Doc, f: &Form) -> Result<(Scene, f64), String> {
+fn compute(doc: &Doc, f: &Form) -> Result<(Scene, f64), String> { compute_full(doc, f).map(|(s, e, _, _)| (s, e)) }
+
+/// The same, with the toolpath and settings the G-code is made from.
+fn compute_full(doc: &Doc, f: &Form) -> Result<(Scene, f64, Value, CncPathSettings), String> {
     let p = validate(f).map_err(|e| (0..6).find_map(|i| e[i].as_ref().map(|m| format!("{}: {m}", NAMES[i]))).unwrap_or_default())?;
     let path_type = match f.mode { 0 => PathType::Path, 1 => PathType::Outline, 2 => PathType::Inside, _ => PathType::Pocket };
     let direction = if f.mode == 1 || f.mode == 2 { if p.climb { Direction::Climb } else { Direction::Conventional } } else { Direction::Native };
@@ -383,7 +387,7 @@ fn compute(doc: &Doc, f: &Form) -> Result<(Scene, f64), String> {
     if cuts.is_empty() && tabs.is_empty() {
         return Err(match f.mode { 2 => "Werkzeug ist größer als die Form: innen nicht fräsbar".into(), 3 => "Werkzeug ist größer als die Form: keine Tasche".into(), _ => "Kein Werkzeugweg erzeugt".into() });
     }
-    Ok((Scene { design: doc.design.clone(), layers: None, colours: false, cuts, tabs, rapids, tool_d: p.tool, size: doc.size, mode: f.mode, laser: false, bitmap: None }, tp["estimatedTime"].as_f64().unwrap_or(0.0)))
+    Ok((Scene { design: doc.design.clone(), layers: None, colours: false, cuts, tabs, rapids, tool_d: p.tool, size: doc.size, mode: f.mode, laser: false, bitmap: None }, tp["estimatedTime"].as_f64().unwrap_or(0.0), tp, s))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -839,6 +843,7 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
     let guides: Rc<RefCell<Vec<(bool, f64)>>> = Rc::new(RefCell::new(vec![]));
     let img: Rc<RefCell<Option<(String, image::DynamicImage)>>> = Rc::new(RefCell::new(None));
     let plan: Rc<RefCell<Option<(laser::LaserPlan, laser::LParams)>>> = Rc::new(RefCell::new(None));
+    let cplan: Rc<RefCell<Option<(Value, CncPathSettings)>>> = Rc::new(RefCell::new(None));
     let llast: Rc<LLast> = Rc::new(RefCell::new(Default::default()));
     let drag = Rc::new(RefCell::new(Drag::Idle));
     let weak = app.as_weak();
@@ -882,26 +887,33 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
     { let f = read_form(&app); *last.borrow_mut() = f.v; }
     { let f = read_lform(&app); *llast.borrow_mut() = f.v; }
     // a changed laser field makes the shown preview (and the G-code that would be saved from it) stale: compute again first
-    { let (w, last, llast, plan) = (weak.clone(), last.clone(), llast.clone(), plan.clone());
+    { let (w, last, llast, plan, cplan) = (weak.clone(), last.clone(), llast.clone(), plan.clone(), cplan.clone());
       app.on_fields_changed(move || { if let Some(a) = w.upgrade() {
           if a.get_machine() == 1 {
               refresh_laser(&a, &llast);
               if plan.borrow_mut().take().is_some() { a.set_gcode_ready(false); a.set_l_note("Werte geändert: erst „Vorschau berechnen“, dann speichern.".into()); }
-          } else { refresh(&a, &last); } } }); }
+          } else {
+              refresh(&a, &last);
+              if cplan.borrow_mut().take().is_some() { a.set_gcode_ready(false); a.set_l_note("Werte geändert: erst „Werkzeugweg berechnen“, dann speichern.".into()); }
+          } } }); }
     { let (w, llast) = (weak.clone(), llast.clone()); app.on_laser_reset(move |i| { if let Some(a) = w.upgrade() { reset_lfield(&a, &llast, i as usize); } }); }
     { let (w, last) = (weak.clone(), last.clone()); app.on_reset_field(move |i| { if let Some(a) = w.upgrade() { reset_field(&a, &last, i as usize); } }); }
 
     // compute from the current form and show the result; on failure keep the design but drop the tool path
     let generate = {
-        let (scene, doc, redraw, weak, img, plan, llast) = (scene.clone(), doc.clone(), redraw.clone(), weak.clone(), img.clone(), plan.clone(), llast.clone());
+        let (scene, doc, redraw, weak, img, plan, cplan, llast) = (scene.clone(), doc.clone(), redraw.clone(), weak.clone(), img.clone(), plan.clone(), cplan.clone(), llast.clone());
         Rc::new(move || {
             let Some(app) = weak.upgrade() else { return };
             if push_layers(&app, &doc.borrow()) && app.get_machine() == 1 { refresh_laser(&app, &llast); }
             if !app.get_valid() { return; }
             let result = if app.get_machine() == 1 {
                 compute_laser(&doc.borrow(), img.borrow().as_ref(), &read_lform(&app)).map(|(s, pl, p)| { let est = pl.seconds; let rows = pl.rows; *plan.borrow_mut() = Some((pl, p)); (s, est, Some(rows)) })
-            } else { *plan.borrow_mut() = None; compute(&doc.borrow(), &read_form(&app)).map(|(s, e)| (s, e, None)) };
-            app.set_gcode_ready(plan.borrow().is_some());
+            } else { *plan.borrow_mut() = None; compute_full(&doc.borrow(), &read_form(&app)).map(|(s, e, tp, st)| { *cplan.borrow_mut() = Some((tp, st)); (s, e, None) }) };
+            if app.get_machine() == 1 { *cplan.borrow_mut() = None; }
+            if result.is_err() { *cplan.borrow_mut() = None; }
+            app.set_gcode_ready(plan.borrow().is_some() || cplan.borrow().is_some());
+            app.set_cnc_hint(cplan.borrow().as_ref().map(|(_, st)| cncjob::summary(st)).unwrap_or_default().into());
+            if let Some((tp, _)) = cplan.borrow().as_ref() { match cncjob::too_big(tp) { Some(m) => { app.set_l_note(m.into()); app.set_gcode_ready(false); } None => app.set_l_note("".into()) } }
             match result {
                 Ok((new, est, rows)) => {
                     app.set_error("".into()); show(&app, &new, est);
@@ -921,12 +933,14 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
     { let generate = generate.clone(); app.on_generate(move || generate()); }
     // form builder: after every edit the old toolpath is stale, so recompute it (or show the bare design if the form is invalid)
     let after_edit = {
-        let (doc, scene, generate, redraw, weak, llast, ed) = (doc.clone(), scene.clone(), generate.clone(), redraw.clone(), weak.clone(), llast.clone(), ed.clone());
+        let (doc, scene, generate, redraw, weak, llast, ed, plan, cplan) = (doc.clone(), scene.clone(), generate.clone(), redraw.clone(), weak.clone(), llast.clone(), ed.clone(), plan.clone(), cplan.clone());
         Rc::new(move || {
             let Some(app) = weak.upgrade() else { return };
             show_layer(&app, &doc.borrow(), &ed.borrow());
             if push_layers(&app, &doc.borrow()) && app.get_machine() == 1 { refresh_laser(&app, &llast); }
             if app.get_valid() { generate(); } else {
+                // the shapes changed under a form that is not valid: the old plan no longer fits them
+                *plan.borrow_mut() = None; *cplan.borrow_mut() = None; app.set_gcode_ready(false);
                 let d = doc.borrow(); let mut s = Scene::empty(d.size); s.design = d.design.clone(); s.layers = d.layers.clone(); s.colours = app.get_machine() == 1; *scene.borrow_mut() = s; redraw();
             }
         })
@@ -1137,16 +1151,23 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
               Err(e) => a.set_error(e.into()),
           }
       }); }
-    { let (plan, doc, w) = (plan.clone(), doc.clone(), weak.clone());
+    { let (plan, cplan, doc, w) = (plan.clone(), cplan.clone(), doc.clone(), weak.clone());
       app.on_save_gcode(move || {
           let Some(a) = w.upgrade() else { return };
-          let guard = plan.borrow();
-          let Some((pl, p)) = guard.as_ref() else { a.set_l_note("Erst die Vorschau berechnen".into()); return };
-          if let Some(m) = laser::too_big(pl) { a.set_l_note(m.into()); return; }
-          let stem = std::path::Path::new(&doc.borrow().name).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "laser".into());
-          let Some(path) = save_gcode_dialog(&format!("{stem}.nc")) else { return };
-          let path = if path.extension().is_none() { path.with_extension("nc") } else { path };
-          let text = laser::gcode(pl, p, "Generated by Werkbank");
+          let stem = std::path::Path::new(&doc.borrow().name).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "job".into());
+          let (text, ext) = if a.get_machine() == 1 {
+              let guard = plan.borrow();
+              let Some((pl, p)) = guard.as_ref() else { a.set_l_note("Erst die Vorschau berechnen".into()); return };
+              if let Some(m) = laser::too_big(pl) { a.set_l_note(m.into()); return; }
+              (laser::gcode(pl, p, "Generated by Werkbank"), "nc")
+          } else {
+              let guard = cplan.borrow();
+              let Some((tp, st)) = guard.as_ref() else { a.set_l_note("Erst den Werkzeugweg berechnen".into()); return };
+              if let Some(m) = cncjob::too_big(tp) { a.set_l_note(m.into()); return; }
+              (cncjob::gcode(tp, st, "Generated by Werkbank"), "cnc")
+          };
+          let Some(path) = save_gcode_dialog(&format!("{stem}.{ext}")) else { return };
+          let path = if path.extension().is_none() { path.with_extension(ext) } else { path };
           a.set_l_note(match std::fs::write(&path, text) { Ok(()) => format!("Gespeichert: {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), Err(e) => format!("Speichern fehlgeschlagen: {e}") }.into());
       }); }
     // Datei > Öffnen: load an SVG, fit the view and compute with the current form values
@@ -1162,7 +1183,7 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
     // machine panel: connect over the network, read the status, put the planned G-code on the machine. Never starts a job.
     {
         #[derive(Default)]
-        struct LinkState { host: String, token: Option<String>, info: Option<Value>, refuse: Option<String> }
+        struct LinkState { host: String, token: Option<String>, info: Option<Value> }
         let link: std::sync::Arc<std::sync::Mutex<LinkState>> = Default::default();
         if let Some(path) = link::config_path() { let (h, t) = link::load(&path); app.set_mk_host(h.into()); link.lock().unwrap().token = t; }
         { let (link, w) = (link.clone(), weak.clone());
@@ -1179,13 +1200,13 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
                   for round in 0..20 {
                       match machine_link::connect(&host, token.as_deref()) {
                           Ok(machine_link::Connect::Connected { token: t, info }) => {
-                              let (desc, refuse) = link::describe(&info);
+                              let (desc, _) = link::describe(&info, link::LASER_10W);
                               let st = machine_link::status(&host, &t).map(|s| link::status_line(&s)).unwrap_or_else(|e| e);
                               if let Some(path) = link::config_path() { let _ = link::save(&path, &host, Some(&t)); }
-                              { let mut l = link.lock().unwrap(); l.token = Some(t); l.info = Some(info); l.refuse = refuse.clone(); }
+                              { let mut l = link.lock().unwrap(); l.token = Some(t); l.info = Some(info); }
                               let _ = w.upgrade_in_event_loop(move |a| {
                                   a.set_mk_state(2); a.set_mk_busy(false); a.set_mk_info(desc.into()); a.set_mk_status(st.into());
-                                  a.set_mk_text(refuse.unwrap_or_else(|| "Verbunden. Übertragen legt die Datei nur ab, gestartet wird am Touchscreen.".into()).into());
+                                  a.set_mk_text("Verbunden. Übertragen legt die Datei nur ab, gestartet wird am Touchscreen.".into());
                               });
                               return;
                           }
@@ -1205,7 +1226,7 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
           app.on_mk_disconnect(move || {
               let Some(a) = w.upgrade() else { return };
               a.set_mk_state(0); a.set_mk_info("".into()); a.set_mk_status("".into()); a.set_mk_text("Getrennt".into());
-              let (host, token) = { let mut l = link.lock().unwrap(); l.info = None; l.refuse = None; (l.host.clone(), l.token.clone()) };
+              let (host, token) = { let mut l = link.lock().unwrap(); l.info = None; (l.host.clone(), l.token.clone()) };
               if let Some(t) = token { std::thread::spawn(move || { let _ = machine_link::disconnect(&host, &t); }); }
           }); }
         { let (link, w) = (link.clone(), weak.clone());
@@ -1219,16 +1240,24 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
                   let _ = w.upgrade_in_event_loop(move |a| { a.set_mk_busy(false); match r { Ok(t) => a.set_mk_status(t.into()), Err(e) => { a.set_mk_state(0); a.set_mk_text(format!("{e} (Verbindung verloren, neu verbinden)").into()); } } });
               });
           }); }
-        { let (link, plan, doc, w) = (link.clone(), plan.clone(), doc.clone(), weak.clone());
+        { let (link, plan, cplan, doc, w) = (link.clone(), plan.clone(), cplan.clone(), doc.clone(), weak.clone());
           app.on_mk_upload(move || {
               let Some(a) = w.upgrade() else { return };
-              let guard = plan.borrow();
-              let Some((pl, p)) = guard.as_ref() else { a.set_mk_text("Erst im Laser-Reiter die Vorschau berechnen".into()); return };
-              if let Some(m) = laser::too_big(pl) { a.set_mk_text(m.into()); return; }
-              let (host, token, refuse) = { let l = link.lock().unwrap(); (l.host.clone(), l.token.clone().unwrap_or_default(), l.refuse.clone()) };
-              if let Some(m) = refuse { a.set_mk_text(m.into()); return; }
-              let name = link::upload_name(&doc.borrow().name);
-              let text = laser::gcode(pl, p, "Generated by Werkbank");
+              let (text, ext, want) = if a.get_machine() == 1 {
+                  let guard = plan.borrow();
+                  let Some((pl, p)) = guard.as_ref() else { a.set_mk_text("Erst im Laser-Reiter die Vorschau berechnen".into()); return };
+                  if let Some(m) = laser::too_big(pl) { a.set_mk_text(m.into()); return; }
+                  (laser::gcode(pl, p, "Generated by Werkbank"), "nc", link::LASER_10W)
+              } else {
+                  let guard = cplan.borrow();
+                  let Some((tp, st)) = guard.as_ref() else { a.set_mk_text("Erst im Reiter Werkzeugweg den Werkzeugweg berechnen".into()); return };
+                  if let Some(m) = cncjob::too_big(tp) { a.set_mk_text(m.into()); return; }
+                  (cncjob::gcode(tp, st, "Generated by Werkbank"), "cnc", link::CNC_STANDARD)
+              };
+              let (host, token, info) = { let l = link.lock().unwrap(); (l.host.clone(), l.token.clone().unwrap_or_default(), l.info.clone()) };
+              // the machine's own report of what is mounted decides: a laser job must not go to a milling head and the other way round
+              if let Some(m) = info.as_ref().and_then(|i| link::describe(i, want).1) { a.set_mk_text(m.into()); return; }
+              let name = link::upload_name(&doc.borrow().name, ext);
               a.set_mk_busy(true); a.set_mk_text(format!("Übertrage {name} …").into());
               let w = w.clone();
               std::thread::spawn(move || {
@@ -1297,6 +1326,11 @@ fn simulate(app: &App, window: &Rc<MinimalSoftwareWindow>, view: &Rc<RefCell<Vie
     check("one undo step", ed.borrow().hist.can_undo());
     check("the move kept the selection", ed.borrow().sel == vec![1]);
     check("toolpath was recomputed after the drop", app.get_segments() != "0");
+    check("a CNC toolpath makes G-code available", app.get_gcode_ready() && app.get_cnc_hint().contains("Z-Null"));
+    app.set_tool("4".into()); app.invoke_fields_changed(); settle();
+    check("changing a CNC field withdraws the G-code until it is recomputed", !app.get_gcode_ready());
+    app.invoke_generate(); settle();
+    check("recomputing brings the CNC G-code back", app.get_gcode_ready());
     app.invoke_edit_undo(); settle();
     let back = bbox(1);
     check("undo puts it back", (back.0 - before.0).abs() < 1e-6 && (back.2 - before.2).abs() < 1e-6);

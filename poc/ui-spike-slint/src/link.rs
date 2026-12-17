@@ -2,6 +2,9 @@
 //! upload, and the remembered address and token.
 use serde_json::Value;
 
+pub const LASER_10W: i64 = 4;
+pub const CNC_STANDARD: i64 = 2;
+
 /// Name of the tool head in the connect reply (`headType`), as Luban's `SstpHttpChannel` reads it.
 pub fn head_name(head_type: i64) -> &'static str {
     match head_type {
@@ -10,22 +13,22 @@ pub fn head_name(head_type: i64) -> &'static str {
     }
 }
 
-/// What the machine says about itself, and whether it fits our laser job (the 10 W laser, head type 4).
-/// Returns (text for the panel, reason to refuse an upload).
-pub fn describe(info: &Value) -> (String, Option<String>) {
+/// What the machine says about itself, and whether it fits the job: `want` is the head type the job is made for
+/// ([`LASER_10W`] or [`CNC_STANDARD`]). Returns (text for the panel, reason to refuse an upload).
+pub fn describe(info: &Value, want: i64) -> (String, Option<String>) {
     let series = info["series"].as_str().unwrap_or("Snapmaker");
     let Some(h) = info["headType"].as_i64() else { return (format!("{series} · Werkzeugkopf unbekannt"), None) };
     let text = format!("{series} · {}", head_name(h));
-    let refuse = (h != 4).then(|| format!("Die Maschine meldet „{}“, der Job ist für den 10-W-Laser. Bitte den Kopf prüfen.", head_name(h)));
+    let refuse = (h != want).then(|| format!("Die Maschine meldet „{}“, der Job ist für „{}“. Bitte den Kopf prüfen.", head_name(h), head_name(want)));
     (text, refuse)
 }
 
-/// A file name the machine's touchscreen can show: letters, digits, dash and underscore, then `.nc`.
-pub fn upload_name(doc_name: &str) -> String {
+/// A file name the machine's touchscreen can show: letters, digits, dash and underscore, then the extension (`nc` laser, `cnc` CNC).
+pub fn upload_name(doc_name: &str, ext: &str) -> String {
     let stem = std::path::Path::new(doc_name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let clean: String = stem.chars().map(|c| match c { 'ä' => 'a', 'ö' => 'o', 'ü' => 'u', 'Ä' => 'A', 'Ö' => 'O', 'Ü' => 'U', c if c.is_ascii_alphanumeric() || c == '-' || c == '_' => c, _ => '_' }).collect();
     let clean = clean.trim_matches('_');
-    format!("{}.nc", if clean.is_empty() { "werkbank" } else { &clean[..clean.len().min(40)] })
+    format!("{}.{ext}", if clean.is_empty() { "werkbank" } else { &clean[..clean.len().min(40)] })
 }
 
 /// Short status line from the machine's status JSON; unknown fields are simply left out.
@@ -61,19 +64,20 @@ mod tests {
     use serde_json::json;
     #[test]
     fn only_the_10_watt_laser_head_passes_for_our_job() {
-        let (t, r) = describe(&json!({"series": "Snapmaker 2.0 A350", "headType": 4}));
+        let (t, r) = describe(&json!({"series": "Snapmaker 2.0 A350", "headType": 4}), LASER_10W);
         assert!(t.contains("A350") && t.contains("10 W") && r.is_none(), "{t}");
-        for h in [1, 2, 3, 5, 6, 7, 8, 9, 42] { assert!(describe(&json!({"headType": h})).1.is_some(), "{h}"); }
-        let (t, r) = describe(&json!({"series": "X"}));
+        for h in [1, 2, 3, 5, 6, 7, 8, 9, 42] { assert!(describe(&json!({"headType": h}), LASER_10W).1.is_some(), "{h}"); }
+        assert!(describe(&json!({"headType": 2}), CNC_STANDARD).1.is_none() && describe(&json!({"headType": 4}), CNC_STANDARD).1.is_some());
+        let (t, r) = describe(&json!({"series": "X"}), LASER_10W);
         assert!(t.contains("unbekannt") && r.is_none(), "no head type: say so, do not refuse");
     }
     #[test]
     fn upload_names_are_plain() {
-        assert_eq!(upload_name("Drachen Müller (1).svg"), "Drachen_Muller__1.nc");
-        assert_eq!(upload_name("../../x.svg"), "x.nc");
-        assert_eq!(upload_name("日本語.svg"), "werkbank.nc");
-        assert_eq!(upload_name("a".repeat(100).as_str()).len(), 43);
-        assert!(!upload_name("a b\"c.svg").contains(['"', ' ', '/']));
+        assert_eq!(upload_name("Drachen Müller (1).svg", "nc"), "Drachen_Muller__1.nc");
+        assert_eq!(upload_name("../../x.svg", "cnc"), "x.cnc");
+        assert_eq!(upload_name("日本語.svg", "nc"), "werkbank.nc");
+        assert_eq!(upload_name("a".repeat(100).as_str(), "nc").len(), 43);
+        assert!(!upload_name("a b\"c.svg", "nc").contains(['"', ' ', '/']));
     }
     #[test]
     fn the_status_line_names_what_it_knows() {
