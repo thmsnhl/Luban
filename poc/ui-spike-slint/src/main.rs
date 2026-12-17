@@ -50,10 +50,14 @@ fn draw(segs: &[((f64, f64), (f64, f64))], w: u32, h: u32, zoom: f64, pan: (f64,
 }
 
 fn main() {
-    let out = std::env::args().nth(1).unwrap_or_else(|| "spike.png".into());
+    let arg = std::env::args().nth(1);
+    let headless = arg.as_deref() == Some("--screenshot") || arg.as_deref().map_or(false, |a| a.ends_with(".png"));
+    let out = std::env::args().nth(2).or(arg.clone().filter(|a| a.ends_with(".png"))).unwrap_or_else(|| "spike.png".into());
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(Headless { window: window.clone() })).unwrap();
-    window.set_size(PhysicalSize::new(1280, 800));
+    if headless {
+        slint::platform::set_platform(Box::new(Headless { window: window.clone() })).unwrap();
+        window.set_size(PhysicalSize::new(1280, 800));
+    }
     let app = App::new().unwrap();
 
     // toolpath from our crate: a concave star, pocketed with a 3.175 mm end mill
@@ -76,6 +80,7 @@ fn main() {
     buf.make_mut_bytes().copy_from_slice(pm.data());
     app.set_preview(slint::Image::from_rgba8_premultiplied(buf));
 
+    if !headless { return interactive(app, segs); }
     // render the whole window
     let mut frame = vec![Rgb565Pixel::default(); 0]; let _ = &mut frame;
     let t = Instant::now();
@@ -90,4 +95,38 @@ fn main() {
     let big: Vec<_> = (0..200_000).map(|i| { let a = i as f64 * 0.001; ((a.cos() * 50.0, a.sin() * 30.0), ((a + 0.001).cos() * 50.0 + (i % 7) as f64 * 0.1, (a + 0.001).sin() * 30.0)) }).collect();
     let t = Instant::now(); let _ = draw(&big, cw, ch, 1.0, (0.0, 0.0)); let big_ms = t.elapsed().as_secs_f64() * 1000.0;
     println!("toolpath {toolpath_ms:.1} ms, {} segments; draw {draw_ms:.1} ms; ui render {ui_ms:.1} ms; 200k segments {big_ms:.1} ms", segs.len());
+}
+
+/// Windowed mode (macOS/Windows/Linux desktop): scroll to zoom around the pointer, drag to pan, menu bar, focus ring on the button.
+fn interactive(app: App, segs: Vec<((f64, f64), (f64, f64))>) {
+    use std::cell::RefCell;
+    struct View { zoom: f64, pan: (f64, f64), size: (u32, u32) }
+    let view = Rc::new(RefCell::new(View { zoom: 1.0, pan: (0.0, 0.0), size: (888, 696) }));
+    let segs = Rc::new(segs);
+    let weak = app.as_weak();
+    let redraw = {
+        let (view, segs, weak) = (view.clone(), segs.clone(), weak.clone());
+        Rc::new(move || {
+            let v = view.borrow(); let t = Instant::now();
+            let pm = draw(&segs, v.size.0.max(1), v.size.1.max(1), v.zoom, v.pan);
+            let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(pm.width(), pm.height());
+            buf.make_mut_bytes().copy_from_slice(pm.data());
+            if let Some(app) = weak.upgrade() { app.set_preview(slint::Image::from_rgba8_premultiplied(buf)); app.set_draw_time(format!("{:.1} ms", t.elapsed().as_secs_f64() * 1000.0).into()); }
+        })
+    };
+    { let (view, redraw) = (view.clone(), redraw.clone());
+      app.on_canvas_size(move |w, h| { { let mut v = view.borrow_mut(); v.size = ((w as f32 * 1.0) as u32, (h as f32 * 1.0) as u32); } redraw(); }); }
+    { let (view, redraw) = (view.clone(), redraw.clone());
+      app.on_canvas_drag(move |dx, dy| { { let mut v = view.borrow_mut(); v.pan.0 += dx as f64; v.pan.1 += dy as f64; } redraw(); }); }
+    { let (view, redraw) = (view.clone(), redraw.clone());
+      app.on_canvas_scroll(move |dy, x, y| { {
+          let mut v = view.borrow_mut();
+          if dy == 0.0 && x == 0.0 && y == 0.0 { v.zoom = 1.0; v.pan = (0.0, 0.0); } else {
+              let f = (1.0f64 + 0.0015).powf(dy as f64); let nz = (v.zoom * f).clamp(0.2, 60.0); let k = nz / v.zoom;
+              let (cx, cy) = (v.size.0 as f64 / 2.0, v.size.1 as f64 / 2.0);
+              v.pan.0 = (x as f64 - cx) - ((x as f64 - cx) - v.pan.0) * k; v.pan.1 = (y as f64 - cy) - ((y as f64 - cy) - v.pan.1) * k; v.zoom = nz; } } redraw(); }); }
+    { let w = weak.clone(); app.on_menu_quit(move || { if let Some(a) = w.upgrade() { let _ = a.hide(); } }); }
+    app.on_menu_open(|| println!("menu: Öffnen"));
+    app.on_generate(|| println!("generate clicked"));
+    app.run().unwrap();
 }
