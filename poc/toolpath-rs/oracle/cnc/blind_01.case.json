@@ -18,5 +18,6 @@
   "workSpeed": 200,
   "plungeSpeed": 100,
   "dwellTime": 5
- }
+ },
+ "toolDiameter": 3.175
 }

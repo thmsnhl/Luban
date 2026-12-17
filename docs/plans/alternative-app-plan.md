@@ -275,3 +275,12 @@ Code: `poc/toolpath-rs/src/cnc.rs`, test `tests/cnc_oracle.rs`.
 2. **Blind check:** 6 of 8 new cases passed first time; both failures came from one rule (a closed two-point subpath returns to its start). No unbiased number is left after the fix.
 3. **Not covered, and the harder part:** `outline` (offset by the tool radius with round joins, 14 chords per 90 degrees, entry vertex unexplained), `pocket`/`fill` (inset + hatching, a lift between every row), tabs, V-bit tools, curve flattening parity. These need an offsetting library (`cavalier_contours`) and more probing; the reference's exact behaviour there is a bigger risk than for path mode.
 4. Safety reminder: nothing generated here has been run on a machine. The first cut must be an attended test on scrap material with the Z zero and stop height checked.
+
+
+## 17. Phase 2 PoC results: CNC outline and pocket (2026-12-17)
+
+1. **`outline`: 10/10 identical.** The reference's contour is Clipper 6's round offset with arc tolerance 0.0025 mm. An open-source Rust port (`solidmesh-clipper`, BSD-2) reproduces ring start, ring order and arc chords, so no custom offsetting code is needed.
+2. **`pocket`/`fill`: 15/15 match** (within 2.5 micrometres, and ignoring repeated unchanged axes). Rules: inset by the tool radius, horizontal hatch rows at multiples of the step-over from the canvas bottom, alternating direction, then the inset contour edge by edge; holes ignored, overlapping shapes unioned.
+3. **Blind check:** 5/5 outlines and 4/5 pockets identical on random regular polygons (the fifth was fixed by computing the hatch from the untruncated inset). One reference habit remains unexplained (a repeated axis word) and one 2 micrometre row-end deviation.
+4. **Reference habits worth knowing:** holes in a pocket are ignored; the hatch grid is tied to the canvas, not to the shape; a pocket plunges and lifts for every row and every contour edge, which is slow on a real machine. A cleaner implementation can improve on this once the output is trusted (continuous rows, helical entry, ramping), but that changes the output and needs its own verification.
+5. **Still open for CNC:** tabs, V-bit and ball-nose tools, curves (circle = coarse 16-gon in the reference), anchor options, rotary and relief carving. Safety remains unchanged: the first real cut must be an attended scrap test.

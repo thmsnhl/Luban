@@ -83,10 +83,28 @@ Follows the SVG outline at depth, in passes. `oracle/run_oracle_cnc.py <LunarTPP
   to its start. Z values are float32-truncated by the reference (-0.699 for -0.7).
 * **Blindness:** the last 8 cases were a blind check: 6/8 passed first time; the two failures had one cause (the
   two-point closed subpath), so they are no longer blind.
-* **Not covered:** `outline` (tool-radius offset; the reference rounds corners with 14 chords per quarter turn and
-  starts at an unexplained vertex), `pocket`/`fill` (hatching inside an inset), tabs, rotary, relief/mesh carving,
-  V-bit tools, curves (the reference flattens a circle into a 16-gon, we are finer).
+* **Not covered here:** see the outline/pocket section below; tabs, rotary, relief/mesh carving, V-bit tools.
 * **Time estimate:** empirical (`0.9925 x feed-time + 0.2037 s per rapid move`, assuming the machine starts at Z=0).
+
+### CNC outline and pocket
+
+* `outline` (tool-radius contour, outside): **10/10 cases identical**, including open paths, overlapping and nested shapes, and tool
+  diameters 1.5-6 mm. The reference is Clipper 6 (`ClipperOffset`, round joins, arc tolerance 0.0025 mm): ring start, ring order
+  and the arc chords (count = round(angle x steps per radian)) all match when the same algorithm runs
+  (Rust port `solidmesh-clipper`, BSD-2). Output coordinates are truncated, not rounded, to 3 decimals (6.5875 -> 6.587).
+* `pocket` / `fill` (identical in the reference): inset the union of the shapes by the tool radius (mitre joins), hatch with
+  horizontal rows every `stepOver` at multiples of `stepOver` from the CANVAS BOTTOM, alternating direction by row number, every
+  row interval and then every contour edge as its own plunge/cut/lift. Open subpaths are closed by a straight line. Holes are ignored (a
+  nested inner shape does not change the pocket). Several shapes are inset one by one and unioned.
+  **15/15 cases match**, with two documented deviations: row ends on slanted edges differ by up to 2 micrometres in one case
+  (test tolerance 2.5 um for pockets), and the reference sometimes repeats an unchanged axis on the first contour move (the test
+  compares modal state, so this counts as equal).
+* **Blindness:** the last 10 outline/pocket cases (random regular polygons) were a blind check: 5/5 outlines and 4/5 pockets passed
+  exactly first time (that pocket result was before the rows were computed from the untruncated ring; 2 of 5 failed before that fix).
+  They are no longer blind.
+* Still missing: tabs, V-bit tools, curve flattening parity (circle = 16-gon in the reference), pocket with holes (the reference ignores
+  them), `anchor`, rotary and relief carving.
+* Time (all CNC cases): `1.0017 x feed time + 0.1011 s per rapid + 0.6058 s`, max error 4.2% over 54 jobs.
 
 ## Licence
 
