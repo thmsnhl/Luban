@@ -1,6 +1,7 @@
 //! UI toolkit spike: the Signal design in Slint, rendering headless with the software renderer.
 //! The canvas is drawn by our own code (tiny-skia) and handed to Slint as an image: Slint has no immediate-mode canvas.
 use luban_toolpath_poc::cnc::*;
+use luban_toolpath_poc::design::{Design, History, Op};
 use luban_toolpath_poc::{raw_subpaths, svg_size_mm, LaserVectorSettings};
 use serde_json::Value;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType, Rgb565Pixel};
@@ -30,7 +31,11 @@ type Ring = (Vec<Pt>, bool);
 // The document: an SVG and the shapes the toolpath code sees in it
 
 #[derive(Debug)]
-struct Doc { svg: String, size: Pt, name: String, design: Rc<Vec<Ring>> }
+struct Doc { svg: String, size: Pt, name: String, design: Rc<Vec<Ring>>, shapes: Design }
+impl Doc {
+    /// After the shapes were edited: the SVG text the toolpath code reads and the rings the canvas draws follow them.
+    fn sync(&mut self) { self.svg = self.shapes.to_svg(); self.design = Rc::new(self.shapes.to_subpaths()); }
+}
 
 fn star_doc() -> Doc {
     let star: Vec<String> = (0..10).map(|k| { let r = if k % 2 == 0 { 38.0 } else { 17.0 }; let a = std::f64::consts::PI * k as f64 / 5.0;
@@ -48,7 +53,8 @@ fn load_doc(svg: &str, name: &str) -> Result<Doc, String> {
     }
     let design = raw_subpaths(svg, &LaserVectorSettings { width_mm: size.0, height_mm: size.1, ..Default::default() }).map_err(|_| "Keine gültige SVG-Datei".to_string())?;
     if design.is_empty() { return Err("Keine Pfade gefunden. Text bitte in Pfade umwandeln.".into()); }
-    Ok(Doc { svg: svg.to_string(), size, name: name.to_string(), design: Rc::new(design) })
+    let shapes = Design::from_svg(svg).map_err(|_| "Keine gültige SVG-Datei".to_string())?;
+    Ok(Doc { svg: svg.to_string(), size, name: name.to_string(), design: Rc::new(design), shapes })
 }
 
 fn read_svg_file(path: &std::path::Path) -> Result<Doc, String> {
@@ -170,6 +176,75 @@ fn reset_field(app: &App, last: &Last, i: usize) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// The form builder: selection, operations, undo
+
+/// The selection (in click order: the first is the base of a subtraction) and the undo history.
+struct Editor { sel: Vec<usize>, hist: History<Design> }
+impl Editor { fn new() -> Self { Editor { sel: vec![], hist: History::new() } } }
+
+/// A click on the canvas: select the topmost shape under the point. With shift (or ctrl/cmd) it toggles that shape in
+/// the selection; without, it replaces the selection, and a click on empty space clears it.
+fn click_select(design: &Design, sel: &mut Vec<usize>, p: Pt, additive: bool) {
+    match (design.pick(p), additive) {
+        (Some(i), true) => { if let Some(k) = sel.iter().position(|&j| j == i) { sel.remove(k); } else { sel.push(i); } }
+        (Some(i), false) => { *sel = vec![i]; }
+        (None, true) => {}
+        (None, false) => sel.clear(),
+    }
+}
+
+const OPS: [(Op, &str); 4] = [(Op::Union, "Vereinigt"), (Op::Subtract, "Abgezogen"), (Op::Intersect, "Schnittmenge gebildet"), (Op::Xor, "Ausgeschlossen")];
+
+/// Combine the selected shapes. The result replaces them and becomes the new selection. Returns a message for the status line.
+fn run_op(doc: &mut Doc, ed: &mut Editor, op: usize) -> Result<String, String> {
+    let (op, word) = OPS[op];
+    let before = doc.shapes.clone();
+    let first = ed.sel.iter().copied().min();
+    let picked = ed.sel.clone();
+    let report = doc.shapes.apply(op, &picked)?;
+    ed.hist.record(before);
+    let first = first.unwrap_or(0);
+    let start = (0..first).filter(|i| !picked.contains(i)).count();
+    ed.sel = (start..start + report.result_shapes).collect();
+    doc.sync();
+    let mut msg = if report.result_shapes == 0 { format!("{word}: nichts übrig") } else { format!("{word}: {} Form{}", report.result_shapes, if report.result_shapes == 1 { "" } else { "en" }) };
+    if report.slivers_dropped > 0 { msg += &format!(" · {} Splitter unter 0,01 mm² entfernt", report.slivers_dropped); }
+    Ok(msg)
+}
+
+fn delete_selected(doc: &mut Doc, ed: &mut Editor) -> bool {
+    if ed.sel.is_empty() { return false; }
+    ed.hist.record(doc.shapes.clone());
+    let sel = std::mem::take(&mut ed.sel);
+    let mut i = 0; doc.shapes.shapes.retain(|_| { i += 1; !sel.contains(&(i - 1)) });
+    doc.sync(); true
+}
+
+fn undo_redo(doc: &mut Doc, ed: &mut Editor, redo: bool) -> bool {
+    let now = doc.shapes.clone();
+    let Some(prev) = (if redo { ed.hist.redo(now) } else { ed.hist.undo(now) }) else { return false };
+    doc.shapes = prev; ed.sel.clear(); doc.sync(); true
+}
+
+/// The selected shapes as rings for the canvas; the flag marks the base (first selected).
+fn selection_rings(doc: &Doc, sel: &[usize]) -> Vec<(bool, Vec<Vec<Pt>>)> {
+    sel.iter().enumerate().filter_map(|(k, &i)| doc.shapes.shapes.get(i).map(|s| (k == 0, s.rings.clone()))).collect()
+}
+
+fn show_edit(app: &App, ed: &Editor, msg: &str) {
+    let n = ed.sel.len();
+    let text = if !msg.is_empty() { msg.to_string() } else { match n {
+        0 => "Form anklicken · Umschalt-Klick wählt mehrere".into(),
+        1 => "1 Form gewählt".into(),
+        _ => format!("{n} Formen gewählt · Basis: die zuerst gewählte"),
+    } };
+    app.set_sel_text(text.into());
+    app.set_sel_count(n as i32);
+    app.set_can_undo(ed.hist.can_undo());
+    app.set_can_redo(ed.hist.can_redo());
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // The toolpath and what the canvas shows
 
 /// Everything the canvas shows: the design, the tool path (cuts, holding tabs, rapid moves) and the tool footprint.
@@ -233,7 +308,7 @@ fn show(app: &App, scene: &Scene, est: f64) {
 /// Pixels per mm at zoom 1: the document plus a 10 mm margin fits the canvas.
 fn fit(size: Pt, w: u32, h: u32) -> f64 { (w as f64 / (size.0 + 20.0)).min(h as f64 / (size.1 + 20.0)) }
 
-fn draw(scene: &Scene, w: u32, h: u32, zoom: f64, pan: Pt, px: f32, rapids: bool) -> tiny_skia::Pixmap {
+fn draw(scene: &Scene, sel: &[(bool, Vec<Vec<Pt>>)], w: u32, h: u32, zoom: f64, pan: Pt, px: f32, rapids: bool) -> tiny_skia::Pixmap {
     use tiny_skia::*;
     let mut pm = Pixmap::new(w, h).unwrap();
     pm.fill(Color::from_rgba8(0xfa, 0xfa, 0xfa, 255));
@@ -262,6 +337,17 @@ fn draw(scene: &Scene, w: u32, h: u32, zoom: f64, pan: Pt, px: f32, rapids: bool
             if filled { pm.fill_path(&path, &dp, FillRule::EvenOdd, Transform::identity(), None); }
             pm.stroke_path(&path, &op, &Stroke { width: 1.5 * px, ..Default::default() }, Transform::identity(), None);
         }
+    }
+    // the selection: translucent blue fill; the base shape (first selected) with a solid outline, the others dashed
+    for (base, rings) in sel {
+        let mut pb = PathBuilder::new();
+        for r in rings { if r.len() < 3 { continue; } let p0 = to(r[0]); pb.move_to(p0.0, p0.1); for q in &r[1..] { let q = to(*q); pb.line_to(q.0, q.1); } pb.close(); }
+        let Some(path) = pb.finish() else { continue };
+        let mut f = Paint::default(); f.set_color_rgba8(0x1f, 0x62, 0xe0, if *base { 56 } else { 32 }); f.anti_alias = true;
+        pm.fill_path(&path, &f, FillRule::EvenOdd, Transform::identity(), None);
+        let mut o = Paint::default(); o.set_color_rgba8(0x1f, 0x62, 0xe0, 255); o.anti_alias = true;
+        let stroke = Stroke { width: 2.5 * px, dash: if *base { None } else { StrokeDash::new(vec![6.0 * px, 4.0 * px], 0.0) }, ..Default::default() };
+        pm.stroke_path(&path, &o, &stroke, Transform::identity(), None);
     }
     let seg_path = |segs: &[Seg]| { let mut pb = PathBuilder::new(); for (a, b) in segs { let (p, q) = (to(*a), to(*b)); pb.move_to(p.0, p.1); pb.line_to(q.0, q.1); } pb.finish() };
     // rapid moves: thin dashed grey
@@ -337,6 +423,13 @@ fn main() {
     if let Some(d) = arg_value("--dir=").and_then(|v| v.parse::<i32>().ok()) { app.set_dir(d); }
     if let Some(n) = arg_value("--tabs=") { app.set_tab_count(n.into()); }
     if std::env::args().any(|a| a == "--rapids") { app.set_show_rapids(true); }
+    // --select=0,1 and --op=N: headless check of the form builder
+    let mut doc = doc; let mut ed = Editor::new();
+    if let Some(v) = arg_value("--select=") { ed.sel = v.split(',').filter_map(|x| x.parse().ok()).collect(); }
+    let mut msg = String::new();
+    if let Some(o) = arg_value("--op=").and_then(|v| v.parse::<usize>().ok()) { msg = run_op(&mut doc, &mut ed, o).unwrap_or_else(|e| e); }
+    show_edit(&app, &ed, &msg);
+    let sel0 = selection_rings(&doc, &ed.sel);
     let t = Instant::now();
     let (scene, est) = compute(&doc, &read_form(&app)).unwrap();
     let toolpath_ms = t.elapsed().as_secs_f64() * 1000.0;
@@ -344,7 +437,7 @@ fn main() {
 
     let (cw, ch) = (888u32, 696u32);
     let t = Instant::now();
-    let pm = draw(&scene, cw, ch, 1.0, (0.0, 0.0), 1.0, app.get_show_rapids());
+    let pm = draw(&scene, &sel0, cw, ch, 1.0, (0.0, 0.0), 1.0, app.get_show_rapids());
     let draw_ms = t.elapsed().as_secs_f64() * 1000.0;
     let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(cw, ch);
     buf.make_mut_bytes().copy_from_slice(pm.data());
@@ -366,9 +459,9 @@ fn main() {
     // stress: canvas with many segments (pan/zoom re-draw cost)
     let big: Vec<_> = (0..200_000).map(|i| { let a = i as f64 * 0.001; ((a.cos() * 50.0, a.sin() * 30.0), ((a + 0.001).cos() * 50.0 + (i % 7) as f64 * 0.1, (a + 0.001).sin() * 30.0)) }).collect();
     let mut mid = Scene::empty((120.0, 80.0)); mid.cuts = big.iter().take(3_000).cloned().collect();
-    let t = Instant::now(); let _ = draw(&mid, cw, ch, 1.0, (0.0, 0.0), 1.0, false); let mid_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let t = Instant::now(); let _ = draw(&mid, &[], cw, ch, 1.0, (0.0, 0.0), 1.0, false); let mid_ms = t.elapsed().as_secs_f64() * 1000.0;
     let mut bigs = Scene::empty((120.0, 80.0)); bigs.cuts = big;
-    let t = Instant::now(); let _ = draw(&bigs, cw, ch, 1.0, (0.0, 0.0), 1.0, false); let big_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let t = Instant::now(); let _ = draw(&bigs, &[], cw, ch, 1.0, (0.0, 0.0), 1.0, false); let big_ms = t.elapsed().as_secs_f64() * 1000.0;
     println!("toolpath {toolpath_ms:.1} ms, {} segments; draw {draw_ms:.1} ms; ui render {ui_ms:.1} ms; 3k segments with tool footprint {mid_ms:.1} ms; 200k segments {big_ms:.1} ms", scene.cuts.len() + scene.tabs.len());
 }
 
@@ -384,13 +477,15 @@ fn interactive(app: App, doc: Doc, scene: Scene) {
     let view = Rc::new(RefCell::new(View { zoom: 1.0, pan: (0.0, 0.0), size: (888, 696), scale: app.window().scale_factor() as f64 }));
     let scene = Rc::new(RefCell::new(scene));
     let doc = Rc::new(RefCell::new(doc));
+    let ed = Rc::new(RefCell::new(Editor::new()));
     let weak = app.as_weak();
     let redraw = {
-        let (view, scene, weak) = (view.clone(), scene.clone(), weak.clone());
+        let (view, scene, weak, doc, ed) = (view.clone(), scene.clone(), weak.clone(), doc.clone(), ed.clone());
         Rc::new(move || {
             let v = view.borrow(); let t = Instant::now();
             let Some(app) = weak.upgrade() else { return };
-            let pm = draw(&scene.borrow(), v.size.0.max(1), v.size.1.max(1), v.zoom, v.pan, v.scale as f32, app.get_show_rapids());
+            let sel = selection_rings(&doc.borrow(), &ed.borrow().sel);
+            let pm = draw(&scene.borrow(), &sel, v.size.0.max(1), v.size.1.max(1), v.zoom, v.pan, v.scale as f32, app.get_show_rapids());
             let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(pm.width(), pm.height());
             buf.make_mut_bytes().copy_from_slice(pm.data());
             app.set_preview(slint::Image::from_rgba8_premultiplied(buf)); app.set_draw_time(format!("{:.1} ms", t.elapsed().as_secs_f64() * 1000.0).into());
@@ -432,17 +527,57 @@ fn interactive(app: App, doc: Doc, scene: Scene) {
         })
     };
     { let generate = generate.clone(); app.on_generate(move || generate()); }
+    // form builder: after every edit the old toolpath is stale, so recompute it (or show the bare design if the form is invalid)
+    let after_edit = {
+        let (doc, scene, generate, redraw, weak) = (doc.clone(), scene.clone(), generate.clone(), redraw.clone(), weak.clone());
+        Rc::new(move || {
+            let Some(app) = weak.upgrade() else { return };
+            if app.get_valid() { generate(); } else {
+                let d = doc.borrow(); let mut s = Scene::empty(d.size); s.design = d.design.clone(); *scene.borrow_mut() = s; redraw();
+            }
+        })
+    };
+    { let (doc, ed, view, redraw, weak) = (doc.clone(), ed.clone(), view.clone(), redraw.clone(), weak.clone());
+      app.on_canvas_click(move |x, y, additive| {
+          let Some(app) = weak.upgrade() else { return };
+          let v = view.borrow(); let d = doc.borrow();
+          let (px, py) = (x as f64 * v.scale, y as f64 * v.scale);
+          let base = fit(d.size, v.size.0.max(1), v.size.1.max(1)) * v.zoom;
+          let p = ((px - v.size.0 as f64 / 2.0 - v.pan.0) / base, -(py - v.size.1 as f64 / 2.0 - v.pan.1) / base);
+          let mut e = ed.borrow_mut(); click_select(&d.shapes, &mut e.sel, p, additive);
+          show_edit(&app, &e, ""); drop(e); drop(d); drop(v); redraw();
+      }); }
+    { let (doc, ed, after, weak) = (doc.clone(), ed.clone(), after_edit.clone(), weak.clone());
+      app.on_edit_op(move |op| {
+          let Some(app) = weak.upgrade() else { return };
+          let r = run_op(&mut doc.borrow_mut(), &mut ed.borrow_mut(), op as usize);
+          match r { Ok(m) => { show_edit(&app, &ed.borrow(), &m); after(); } Err(m) => show_edit(&app, &ed.borrow(), &m) }
+      }); }
+    { let (doc, ed, after, weak) = (doc.clone(), ed.clone(), after_edit.clone(), weak.clone());
+      app.on_edit_delete(move || {
+          let Some(app) = weak.upgrade() else { return };
+          if delete_selected(&mut doc.borrow_mut(), &mut ed.borrow_mut()) { show_edit(&app, &ed.borrow(), "Gelöscht"); after(); }
+      }); }
+    for redo in [false, true] {
+        let (doc, ed, after, weak) = (doc.clone(), ed.clone(), after_edit.clone(), weak.clone());
+        let f = move || {
+            let Some(app) = weak.upgrade() else { return };
+            if undo_redo(&mut doc.borrow_mut(), &mut ed.borrow_mut(), redo) { show_edit(&app, &ed.borrow(), if redo { "Wiederholt" } else { "Rückgängig" }); after(); }
+        };
+        if redo { app.on_edit_redo(f); } else { app.on_edit_undo(f); }
+    }
     // Datei > Öffnen: load an SVG, fit the view and compute with the current form values
-    { let (doc, view, generate, weak) = (doc.clone(), view.clone(), generate.clone(), weak.clone());
+    { let (doc, view, generate, weak, ed) = (doc.clone(), view.clone(), generate.clone(), weak.clone(), ed.clone());
       app.on_menu_open(move || {
           let Some(app) = weak.upgrade() else { return };
           let Some(path) = pick_svg() else { return };
           match read_svg_file(&path) {
-              Ok(new) => { app.set_file_name(new.name.clone().into()); *doc.borrow_mut() = new; { let mut v = view.borrow_mut(); v.zoom = 1.0; v.pan = (0.0, 0.0); } generate(); }
+              Ok(new) => { app.set_file_name(new.name.clone().into()); *doc.borrow_mut() = new; *ed.borrow_mut() = Editor::new(); show_edit(&app, &ed.borrow(), ""); { let mut v = view.borrow_mut(); v.zoom = 1.0; v.pan = (0.0, 0.0); } generate(); }
               Err(e) => app.set_error(format!("{}: {e}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).into()),
           }
       }); }
     refresh(&app, &last);
+    show_edit(&app, &ed.borrow(), "");
     redraw();
     app.run().unwrap();
 }
@@ -588,5 +723,48 @@ mod tests {
         assert_eq!(restore_tab_height("1", "3"), "1");
         let e = validate(&form(POCKET, "x", "4", "1")).err().unwrap();
         assert!(e[0].is_some() && e[2].is_none());
+    }
+
+    fn two_squares() -> Doc { doc_of("<rect x='20' y='20' width='40' height='40' fill='none' stroke='black'/><rect x='50' y='30' width='30' height='20' fill='none' stroke='black'/>", 120.0, 80.0) }
+    #[test]
+    fn clicking_selects_the_shape_under_the_pointer() {
+        let d = two_squares();
+        let mut sel = vec![];
+        click_select(&d.shapes, &mut sel, (-30.0, 0.0), false); assert_eq!(sel, vec![0]);
+        click_select(&d.shapes, &mut sel, (15.0, 0.0), true); assert_eq!(sel, vec![0, 1], "shift adds");
+        click_select(&d.shapes, &mut sel, (15.0, 0.0), true); assert_eq!(sel, vec![0], "shift on a selected shape removes it");
+        click_select(&d.shapes, &mut sel, (-30.0, 0.0), false); assert_eq!(sel, vec![0]);
+        click_select(&d.shapes, &mut sel, (-55.0, 35.0), true); assert_eq!(sel, vec![0], "shift on empty space keeps the selection");
+        click_select(&d.shapes, &mut sel, (-55.0, 35.0), false); assert!(sel.is_empty(), "plain click on empty space clears");
+    }
+    #[test]
+    fn operations_change_what_the_toolpath_sees_and_can_be_undone() {
+        let mut d = two_squares(); let mut ed = Editor::new();
+        let outline = |d: &Doc| compute(d, &form(OUTSIDE, "3.175", "1", "1")).unwrap().0.cuts.iter().map(|(a, b)| (b.0 - a.0).hypot(b.1 - a.1)).sum::<f64>().round() as i64;
+        let before = outline(&d);
+        ed.sel = vec![0, 1];
+        let msg = run_op(&mut d, &mut ed, 1).unwrap();
+        assert!(msg.contains("1 Form"), "{msg}");
+        assert_eq!(d.shapes.shapes.len(), 1); assert_eq!(ed.sel, vec![0], "the result stays selected");
+        assert_eq!(d.design.len(), 1, "the canvas rings follow the shapes");
+        assert_ne!(outline(&d), before, "the toolpath is computed from the notched shape");
+        assert!(ed.hist.can_undo());
+        assert!(undo_redo(&mut d, &mut ed, false)); assert_eq!(d.shapes.shapes.len(), 2); assert_eq!(outline(&d), before);
+        assert!(undo_redo(&mut d, &mut ed, true)); assert_eq!(d.shapes.shapes.len(), 1); assert_ne!(outline(&d), before);
+    }
+    #[test]
+    fn subtract_uses_the_first_selected_as_base_and_delete_works() {
+        let mut d = two_squares(); let mut ed = Editor::new();
+        let area = |d: &Doc| d.shapes.shapes.iter().map(|s| s.area()).sum::<f64>();
+        ed.sel = vec![1, 0]; run_op(&mut d, &mut ed, 1).unwrap();
+        assert!((area(&d) - (600.0 - 10.0 * 20.0)).abs() < 0.1, "base is the small rectangle: {}", area(&d));
+        assert!(delete_selected(&mut d, &mut ed)); assert!(d.shapes.shapes.is_empty());
+        assert!(undo_redo(&mut d, &mut ed, false)); assert_eq!(d.shapes.shapes.len(), 1);
+    }
+    #[test]
+    fn a_bad_selection_changes_nothing() {
+        let mut d = two_squares(); let mut ed = Editor::new(); ed.sel = vec![0];
+        assert!(run_op(&mut d, &mut ed, 0).is_err());
+        assert!(!ed.hist.can_undo() && d.shapes.shapes.len() == 2);
     }
 }

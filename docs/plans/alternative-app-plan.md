@@ -351,7 +351,7 @@ Redraw time (software canvas, tiny-skia): 0.8 ms zoomed out, 1.4 ms at maximum z
 
 **Fixes after the owner's first test of the second round.** (1) A field could not be typed into once it was empty: the text input collapsed to zero width. Every field now has a minimum width and the whole box focuses it; an empty "Stege" field means no tabs. (2) *Tasche* ran its rows straight over holes and islands, as the reference engine does: it ignores the inner outlines of a shape. The UI now uses `islands: true`, which shrinks the region with nesting-aware offsets (holes grow by the tool radius) and hatches around them. Reference mode stays the default in the crate, so the oracle tests are unchanged. Checked on a plate with a rectangular and a round hole (no cut point inside the keep-out zone, rows split on both sides of the hole).
 
-## 20. Form builder: combine and cut shapes in place (planned, not started)
+## 20. Form builder: combine and cut shapes in place (steps 1 and 2 built, owner has not tried it yet)
 
 Wish (owner): a shape editor like Shaper Studio's, to combine SVG shapes or cut one out of another for quick fixes without leaving the app.
 
@@ -380,8 +380,8 @@ Wish (owner): a shape editor like Shaper Studio's, to combine SVG shapes or cut 
 - Undo/redo returns the exact earlier design; saving and reloading gives the same rings.
 
 **Steps**
-1. Rust crate: `Design`, the four operations, primitives, transforms, SVG writer, with the tests above (no UI). Size: medium.
-2. UI: selection and hit testing on the canvas, operation buttons, undo/redo. Size: large (the canvas is a custom drawing, so selection, handles and cursor feedback are ours to build).
+1. Rust crate: `Design`, the four operations, primitives, transforms, SVG writer, with the tests above (no UI). Size: medium. **Done** (`toolpath-rs/src/design.rs`, 17 tests). Rings are classified as holes by a majority of their corners, because the two halves of an xor touch at corners.
+2. UI: selection and hit testing on the canvas, operation buttons, undo/redo. **Done in the spike** (click selects the topmost shape, Shift/Ctrl/Cmd-click toggles, click on empty space clears; the first selected shape is the base and drawn with a solid outline, the others dashed; buttons Vereinigen, Abziehen, Schnittmenge, Ausschluss, Löschen, Rückgängig, Wiederholen; the toolpath is recomputed after every edit; a drag only pans after 4 px, so a click never moves the view). Not yet: rubber-band selection, keyboard shortcuts (Delete, Cmd-Z), a count of removed slivers beyond the status line. Size: large (the canvas is a custom drawing, so selection, handles and cursor feedback are ours to build).
 3. UI: primitives, transform handles, numeric fields, snapping. Size: large.
 4. Save as SVG, polish, a first pass with the owner's real files. Size: small.
 
