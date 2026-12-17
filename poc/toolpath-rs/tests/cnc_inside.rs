@@ -71,3 +71,44 @@ fn full_toolpath_for_inside_mode() {
     let max_x = tp["data"].as_array().unwrap().iter().filter_map(|c| c["X"].as_f64()).fold(f64::MIN, f64::max);
     assert!((max_x - (40.0 - 1.5875)).abs() < 0.01, "max X {max_x}");
 }
+
+fn bbox(r: &[(f64, f64)]) -> (f64, f64, f64, f64) {
+    r.iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)))
+}
+fn square(c: f64, h: f64) -> Vec<(f64, f64)> { vec![(c - h, c - h), (c + h, c - h), (c + h, c + h), (c - h, c + h)] }
+
+#[test]
+fn a_hole_grows_while_the_outer_boundary_shrinks() {
+    // 40x40 plate with a 10x10 hole; the tool (r = 1.5875) must stay out of the hole and inside the plate
+    let rings = inside_rings(&[(square(0.0, 20.0), true), (square(0.0, 5.0), true)], 1.5875);
+    assert_eq!(rings.len(), 2, "{rings:?}");
+    let mut half: Vec<f64> = rings.iter().map(|(r, _)| { let b = bbox(r); (b.2 - b.0) / 2.0 }).collect();
+    half.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert!((half[0] - (5.0 + 1.5875)).abs() < 0.01 && (half[1] - (20.0 - 1.5875)).abs() < 0.01, "{half:?}");
+}
+
+#[test]
+fn the_hole_is_found_whichever_way_the_shapes_are_wound() {
+    let mut hole = square(0.0, 5.0); hole.reverse();
+    assert_eq!(inside_rings(&[(square(0.0, 20.0), true), (hole, true)], 1.0).len(), 2);
+    let mut outer = square(0.0, 20.0); outer.reverse();
+    assert_eq!(inside_rings(&[(outer, true), (square(0.0, 5.0), true)], 1.0).len(), 2);
+}
+
+#[test]
+fn climb_and_conventional_set_the_travel_direction() {
+    let sq = (square(0.0, 20.0), true);
+    let area = |r: &Vec<(Vec<(f64, f64)>, bool)>| signed_area_of(&r[0].0);
+    // outside cut, wall inside the ring: climb = counter-clockwise
+    assert!(area(&apply_direction(vec![sq.clone()], false, true)) > 0.0);
+    assert!(area(&apply_direction(vec![sq.clone()], false, false)) < 0.0);
+    // inside cut, wall outside the ring: climb = clockwise
+    assert!(area(&apply_direction(vec![sq.clone()], true, true)) < 0.0);
+    assert!(area(&apply_direction(vec![sq.clone()], true, false)) > 0.0);
+    // the start vertex is kept
+    assert_eq!(apply_direction(vec![sq.clone()], true, true)[0].0[0], sq.0[0]);
+    // a hole turns the other way from its plate
+    let r = apply_direction(vec![sq.clone(), (square(0.0, 5.0), true)], true, true);
+    assert!(signed_area_of(&r[0].0) < 0.0 && signed_area_of(&r[1].0) > 0.0);
+}
+fn signed_area_of(r: &[(f64, f64)]) -> f64 { (0..r.len()).map(|i| { let (a, b) = (r[i], r[(i + 1) % r.len()]); a.0 * b.1 - b.0 * a.1 }).sum::<f64>() / 2.0 }
