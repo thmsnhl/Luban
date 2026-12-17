@@ -1071,6 +1071,18 @@ fn interactive(app: App, doc: Doc, scene: Scene, sim: Option<Rc<MinimalSoftwareW
               _ => {}
           }
       }); }
+    // arrow keys nudge the selection by 1 mm (Shift: 10 mm); Cmd/Ctrl+A selects every shape
+    { let (doc, ed, after, weak) = (doc.clone(), ed.clone(), after_edit.clone(), weak.clone());
+      app.on_nudge(move |dx, dy| {
+          let Some(app) = weak.upgrade() else { return };
+          if transform_selected(&mut doc.borrow_mut(), &mut ed.borrow_mut(), Xform::Move(dx as f64, dy as f64)) { show_edit(&app, &ed.borrow(), "Verschoben"); after(); }
+      }); }
+    { let (doc, ed, redraw, weak) = (doc.clone(), ed.clone(), redraw.clone(), weak.clone());
+      app.on_select_all(move || {
+          let Some(app) = weak.upgrade() else { return };
+          { let d = doc.borrow(); let mut e = ed.borrow_mut(); e.sel = (0..d.shapes.shapes.len()).collect(); show_edit(&app, &e, ""); show_layer(&app, &d, &e); }
+          redraw();
+      }); }
     // Esc: abandon a drag in progress and put the shapes back as they were
     { let (doc, drag, guides, after, w) = (doc.clone(), drag.clone(), guides.clone(), after_edit.clone(), weak.clone());
       app.on_edit_cancel(move || {
@@ -1377,6 +1389,12 @@ fn simulate(app: &App, window: &Rc<MinimalSoftwareWindow>, view: &Rc<RefCell<Vie
     check("one undo step", ed.borrow().hist.can_undo());
     check("the move kept the selection", ed.borrow().sel == vec![1]);
     check("toolpath was recomputed after the drop", app.get_segments() != "0");
+    { let b0 = bbox(1); app.invoke_nudge(3.0, 0.0); settle();
+      let b1 = bbox(1); app.invoke_nudge(-3.0, 0.0); settle();
+      check("arrow nudge moves the selection by the given mm", ((b1.0 - b0.0) - 3.0).abs() < 1e-6 && (bbox(1).0 - b0.0).abs() < 1e-6);
+      app.invoke_select_all(); settle();
+      check("select all picks every shape", ed.borrow().sel.len() == doc.borrow().shapes.shapes.len() && ed.borrow().sel.len() >= 2);
+      app.invoke_edit_undo(); app.invoke_edit_undo(); settle(); click(at((10.0, 0.0))); }
     { let (b0, n0) = (bbox(1), ed.borrow().hist.can_undo());
       let from = at((b0.0 + 5.0, (b0.1 + b0.3) / 2.0));
       ev(WindowEvent::PointerMoved { position: from }); ev(WindowEvent::PointerPressed { position: from, button: PointerEventButton::Left });

@@ -246,6 +246,8 @@ export component App inherits Window {
     in-out property <string> rot: "90";
     in-out property <string> scl: "150";
     callback edit-cancel();
+    callback nudge(float, float);
+    callback select-all();
     callback edit-undo();
     callback edit-redo();
     in property <string> sel-text: "";
@@ -337,6 +339,11 @@ export component App inherits Window {
                         if (e.text == Key.Escape) { root.edit-cancel(); return accept; }
                         if ((e.modifiers.control || e.modifiers.meta) && (e.text == "z" || e.text == "Z")) { if (e.modifiers.shift) { root.edit-redo(); } else { root.edit-undo(); } return accept; }
                         if ((e.modifiers.control || e.modifiers.meta) && (e.text == "y" || e.text == "Y")) { root.edit-redo(); return accept; }
+                        if ((e.modifiers.control || e.modifiers.meta) && (e.text == "a" || e.text == "A")) { root.select-all(); return accept; }
+                        if (e.text == Key.LeftArrow) { root.nudge(e.modifiers.shift ? -10 : -1, 0); return accept; }
+                        if (e.text == Key.RightArrow) { root.nudge(e.modifiers.shift ? 10 : 1, 0); return accept; }
+                        if (e.text == Key.UpArrow) { root.nudge(0, e.modifiers.shift ? 10 : 1); return accept; }
+                        if (e.text == Key.DownArrow) { root.nudge(0, e.modifiers.shift ? -10 : -1); return accept; }
                         if (e.text == Key.Delete || e.text == Key.Backspace) { root.edit-delete(); return accept; }
                         return reject;
                     }
