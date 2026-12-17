@@ -153,6 +153,12 @@ export component App inherits Window {
     changed machine => { root.fields-changed(); root.machine-changed(); }
     callback open-image();
     callback save-gcode();
+    callback gview-show();
+    callback gview-close();
+    in-out property <bool> gview-open: false;
+    in property <string> gview-stats: "";
+    in property <string> gview-warn: "";
+    in property <string> gview-text: "";
     callback laser-reset(int);
     in property <[bool]> l-bad;
     in property <bool> l-many: false;
@@ -335,6 +341,22 @@ export component App inherits Window {
                     moved => { root.canvas-move(self.mouse-x / 1px, self.mouse-y / 1px, self.pressed); }
                     scroll-event(e) => { root.canvas-scroll(e.delta-y / 1px, self.mouse-x / 1px, self.mouse-y / 1px); return accept; }
                 }
+                // G-code view: the parsed file drawn on the canvas, its facts and text on the right
+                if root.gview-open: Rectangle { x: parent.width - 380px; y: 0px; width: 380px; height: parent.height; background: Signal.bg; border-width: 1px; border-color: Signal.border;
+                    VerticalLayout { padding: 16px; spacing: 8px;
+                        HorizontalLayout { spacing: 8px;
+                            Text { text: "G-Code"; font-family: "Geist"; font-weight: 600; font-size: 14px; color: Signal.fg; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            Button { text: "Schließen"; clicked => { root.gview-close(); } }
+                        }
+                        Text { text: root.gview-stats; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.fg-muted; }
+                        Text { visible: root.gview-warn != ""; height: root.gview-warn != "" ? self.preferred-height : 0px; text: root.gview-warn; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.alarm; }
+                        Text { visible: root.gview-warn == ""; height: root.gview-warn == "" ? self.preferred-height : 0px; text: "Keine Auffälligkeiten in der Datei gefunden. Das ersetzt keinen Probelauf."; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.fg-muted; }
+                        Rectangle { vertical-stretch: 1; background: Signal.bg-subtle; border-radius: Signal.radius-sm; clip: true;
+                            Flickable { content-width: gt.preferred-width + 16px; content-height: gt.preferred-height + 16px;
+                                gt := Text { x: 8px; y: 8px; text: root.gview-text; font-family: "Geist Mono"; font-size: 11px; color: Signal.fg; } } }
+                    }
+                }
                 // form builder toolbar
                 Rectangle { x: 16px; y: 16px; width: 124px; height: tb.preferred-height; background: Signal.bg; border-radius: Signal.radius-sm; border-width: 1px; border-color: Signal.border;
                     tb := VerticalLayout { padding: 8px; spacing: 6px; alignment: start;
@@ -348,7 +370,7 @@ export component App inherits Window {
                         ToolButton { text: "Rückgängig"; enabled: root.can-undo; clicked => { root.edit-undo(); } }
                         ToolButton { text: "Wiederholen"; enabled: root.can-redo; clicked => { root.edit-redo(); } }
                     } }
-                Rectangle { x: parent.width - 516px; y: 16px; height: 24px; width: 500px; background: Signal.bg; border-radius: Signal.radius-sm; border-width: 1px; border-color: Signal.border;
+                Rectangle { visible: !root.gview-open; x: parent.width - 516px; y: 16px; height: 24px; width: 500px; background: Signal.bg; border-radius: Signal.radius-sm; border-width: 1px; border-color: Signal.border;
                     HorizontalLayout { padding-left: 10px; spacing: 12px; alignment: start;
                         Rectangle { width: 10px; height: 10px; y: 7px; background: #ececec; border-width: 1px; border-color: #8a8a8a; }
                         Caption12 { text: "Form"; vertical-alignment: center; }
@@ -399,6 +421,7 @@ export component App inherits Window {
                     Rectangle { height: 1px; background: Signal.border; }
                     HorizontalLayout { Caption12 { text: "Geschätzte Zeit"; } Rectangle { horizontal-stretch: 1; } Mono14 { text: root.estimate; } }
                     Button { text: "G-Code speichern …"; enabled: root.gcode-ready; clicked => { root.save-gcode(); } }
+                    Button { text: "G-Code ansehen"; enabled: root.gcode-ready; clicked => { root.gview-show(); } }
                     Text { visible: root.l-note != ""; height: root.l-note != "" ? self.preferred-height : 0px; text: root.l-note; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: root.gcode-ready ? Signal.fg-muted : Signal.alarm; }
                     Text { text: root.cnc-hint; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.fg-muted; }
                     Rectangle { background: Signal.warning-subtle; border-radius: Signal.radius-sm; height: cwarn.preferred-height + 24px;
@@ -442,6 +465,7 @@ export component App inherits Window {
                         Button { text: "Vorschau berechnen"; primary: true; enabled: root.valid; clicked => { root.generate(); } }
                         Text { visible: root.error != ""; height: root.error != "" ? self.preferred-height : 0px; text: root.error; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.alarm; }
                         Button { text: "G-Code speichern …"; enabled: root.gcode-ready; clicked => { root.save-gcode(); } }
+                    Button { text: "G-Code ansehen"; enabled: root.gcode-ready; clicked => { root.gview-show(); } }
                         Text { visible: root.l-note != ""; height: root.l-note != "" ? self.preferred-height : 0px; text: root.l-note; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: root.gcode-ready ? Signal.fg-muted : Signal.alarm; }
                         Rectangle { background: Signal.warning-subtle; border-radius: Signal.radius-sm; height: warn.preferred-height + 20px;
                             warn := Text { x: 10px; y: 10px; width: parent.width - 20px; wrap: word-wrap; font-family: "Geist"; font-size: 12px; color: Signal.warning-fg;
