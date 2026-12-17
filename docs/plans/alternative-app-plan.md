@@ -255,3 +255,13 @@ Outcome:
 4. **Not covered yet:** fill mode, `bw`/`halftone`/`greyscale` raster modes, rotation/flip, text, multi-pass, G-code text output, CNC, camera aid.
 
 Effect on the plan: the largest unknown in the laser path (can we replace `LunarTPP`?) is answered "yes for vector"; raster engraving and CNC remain to be shown. Suggested next steps, in order: (a) raster `bw`/`greyscale`/`halftone` against the oracle, (b) G-code text output compared with Luban's own generator and, if available, real exports from your machine, (c) CNC contour/pocket with `cavalier_contours`, (d) a fresh blind validation batch.
+
+
+## 15. Phase 2 PoC results: laser raster in Rust (2026-12-17)
+
+Code: `poc/toolpath-rs/src/raster.rs`, test `tests/raster_oracle.rs` (details in the crate README).
+
+1. **`bw` and `greyscale` raster engraving are reproduced exactly:** 20/20 oracle cases give an identical command sequence (all eight dither kernels, up/down/mixed scaling, three grey conversions, invert, threshold). No source of `LunarTPP` was used; the rules came from probing it on synthetic images.
+2. **Honest limits:** the last 6 cases were a blind check; 5 of 6 passed first time and the sixth revealed two bugs (float32 grid size, Luster conversion order), so no number is unbiased any more. The **time estimate is not modelled** (up to 38% off).
+3. **Not covered:** halftone, `greyscale-dot`, vertical scan, brightness/contrast/whiteClip, alpha, flip/rotation. Luban's own JS image processing is preview-only and not needed for output.
+4. Consequence for the plan: the closed engine is replaceable for vector and raster laser jobs; remaining laser work is halftone/dot mode and the G-code text stage. CNC toolpaths are the larger open item.

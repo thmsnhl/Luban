@@ -1,0 +1,13 @@
+{
+ "w": 3.5,
+ "h": 3.5,
+ "mode": "greyscale",
+ "algo": "SierraLite",
+ "grey": "Luma",
+ "invert": true,
+ "thr": 168,
+ "fillInterval": 0.14,
+ "work": 2500,
+ "jog": 2500,
+ "power": 60
+}

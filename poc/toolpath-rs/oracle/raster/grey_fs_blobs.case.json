@@ -1,0 +1,13 @@
+{
+ "w": 8.0,
+ "h": 5.0,
+ "mode": "greyscale",
+ "algo": "FloydSteinburg",
+ "grey": "Luma",
+ "invert": false,
+ "thr": 168,
+ "fillInterval": 0.14,
+ "work": 2500,
+ "jog": 2500,
+ "power": 60
+}

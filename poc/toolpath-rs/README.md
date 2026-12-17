@@ -45,6 +45,28 @@ exact circle geometry, independent of the reference.
   * Multi-pass (`multiPasses: 2`) leaves the reference's toolpath unchanged: passes are applied later, in
     Luban's JS G-code stage, which is not part of this PoC.
 
+## Raster engraving (`src/raster.rs`, `tests/raster_oracle.rs`)
+
+Image to burn bitmap to scanlines for modes `bw` and `greyscale` (all eight error-diffusion kernels), horizontal
+`greyscale-line` movement. `oracle/run_oracle_raster.py <LunarTPP>` regenerates the 20 cases (synthetic PNGs made by
+the script; the engine is not in the repo).
+
+* **20/20 cases command-for-command identical** to the reference (X/Y within 1 micrometre, S exact, bounding box).
+* Rules found by black-box probing: the engine ignores Luban's pre-processed image and reads the original; the
+  grid is `ceil(size_f32 / fillInterval)` (6.3 mm gives 46 columns because 6.3 is held as float32); upscaling is
+  bilinear with corner-aligned mapping, downscaling is area averaging; `bw` burns when grey `< bwThreshold`;
+  `greyscale` is serpentine error diffusion at grid resolution (no rounding, clamp 0..255, white when `>= 127.5`);
+  grey conversion happens at source resolution and is not truncated (this matters for `Luster` only); rows run
+  left-to-right on even grid rows and right-to-left on odd ones, empty rows are skipped, leading and trailing white
+  is trimmed, inner white gaps are explicit `S0` moves.
+* **Blindness:** the last 6 cases were written after the rules were fixed. 5 of 6 passed first time; the sixth
+  exposed two bugs (the float32 grid size and the Luster order), so they are no longer blind either.
+* **Not covered:** `halftone`, `greyscale-dot` movement (a different per-pixel `M3/G4/M5` format), vertical scan,
+  brightness/contrast/whiteClip, alpha, flip/rotation, JPEG colour handling beyond decode.
+* **Time estimate is not modelled.** A constant-speed model is off by up to 38% (20 cases); no simple linear model
+  of path lengths and segment counts fits better than ~14%. The reference probably includes acceleration. Do not
+  use it for anything but a rough hint until it is modelled from real machine behaviour.
+
 ## Licence
 
 AGPL-3.0-or-later. The reference outputs in `oracle/cases/*.expected.json` were produced by Snapmaker's

@@ -1,0 +1,13 @@
+{
+ "w": 5.0,
+ "h": 5.0,
+ "mode": "bw",
+ "algo": "Atkinson",
+ "grey": "Luster",
+ "invert": false,
+ "thr": 100,
+ "fillInterval": 0.14,
+ "work": 2500,
+ "jog": 2500,
+ "power": 60
+}
