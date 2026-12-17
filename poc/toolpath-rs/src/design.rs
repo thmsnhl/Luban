@@ -176,7 +176,7 @@ impl Design {
     pub fn to_subpaths(&self) -> Vec<(Vec<Pt>, bool)> {
         self.shapes.iter().flat_map(|s| s.rings.iter().map(move |r| (r.clone(), s.closed))).collect()
     }
-    /// An SVG of the design in millimetres, one even-odd path per shape. Reading it back gives the same rings.
+    /// An SVG of the design in millimetres, one even-odd path per shape (closed shapes filled black, so any viewer shows them). Reading it back gives the same rings.
     pub fn to_svg(&self) -> String {
         let (w, h) = self.size;
         let mut s = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w:.3}mm\" height=\"{h:.3}mm\" viewBox=\"0 0 {w:.3} {h:.3}\">\n");
@@ -188,7 +188,9 @@ impl Design {
                 }
                 if shape.closed { d += "Z "; }
             }
-            s += &format!("<path d=\"{}\" fill=\"none\" stroke=\"black\" fill-rule=\"evenodd\"/>\n", d.trim_end());
+            // closed shapes are solid black (holes stay open), as in most drawings; open paths are thin lines
+            let style = if shape.closed { "fill=\"black\" stroke=\"none\" fill-rule=\"evenodd\"" } else { "fill=\"none\" stroke=\"black\" stroke-width=\"0.2\"" };
+            s += &format!("<path d=\"{}\" {style}/>\n", d.trim_end());
         }
         s + "</svg>\n"
     }
