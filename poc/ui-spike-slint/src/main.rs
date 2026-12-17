@@ -594,8 +594,15 @@ fn compute_laser(doc: &Doc, img: Option<&(String, image::DynamicImage)>, f: &las
     Ok((s, plan, p))
 }
 
+/// 45 s, 12 min 30 s, 2 h 05 min: the estimate in words a person reads.
+fn human_duration(secs: f64) -> String {
+    let t = secs.max(0.0).round() as u64;
+    let (h, m, s) = (t / 3600, (t % 3600) / 60, t % 60);
+    if h > 0 { format!("{h} h {m:02} min") } else if m > 0 { format!("{m} min {s:02} s") } else { format!("{s} s") }
+}
+
 fn show(app: &App, scene: &Scene, est: f64) {
-    app.set_estimate(format!("{:.0} s", est).into());
+    app.set_estimate(human_duration(est).into());
     app.set_segments(format!("{}", scene.cuts.len() + scene.tabs.len()).into());
     app.set_seg_unit("Segmente".into());
 }
@@ -1667,6 +1674,15 @@ fn simulate(app: &App, window: &Rc<MinimalSoftwareWindow>, view: &Rc<RefCell<Vie
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn durations_read_like_a_person_says_them() {
+        assert_eq!(human_duration(0.0), "0 s");
+        assert_eq!(human_duration(45.4), "45 s");
+        assert_eq!(human_duration(750.0), "12 min 30 s");
+        assert_eq!(human_duration(3600.0), "1 h 00 min");
+        assert_eq!(human_duration(7500.0), "2 h 05 min");
+    }
+
     #[test]
     fn resizing_a_rounded_rectangle_keeps_its_radius() {
         let mut d = two_squares(); let mut ed = Editor::new();
