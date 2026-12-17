@@ -190,6 +190,5 @@ pub fn pocket_paths(subpaths: &[(Vec<(f64, f64)>, bool)], radius: f64, step_over
     }
     (out, contour_from)
 }
-fn round3(v: f64) -> f64 { (v * 1000.0).round() / 1000.0 }
 /// The reference prints coordinates truncated (not rounded) to 3 decimals: 6.5875 -> 6.587, 3.4125 -> 3.412.
 fn trunc3(v: f64) -> f64 { ((v.abs() * 1000.0 + 1e-6).floor() / 1000.0).copysign(v) }
